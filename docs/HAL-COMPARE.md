@@ -1,167 +1,172 @@
 # HAL / protocol comparison: tegu (Pixel 9a) vs stallion (Pixel 10a)
 
-Status: complete for source + retained-binary comparison; modem firmware and
-per-unit facts remain unknown (see Limits).
+Status: source + retained-binary comparison complete. Conflicts between
+evidence layers are marked explicitly; per-unit facts remain unknown.
 Purpose: ground the Nura (postmarketOS) port effort estimate in actual stock
 HAL/driver differences, not SoC-spec reasoning.
 
-## Method and provenance
+## Sources (exact)
 
-- Factory images: BOTH devices on the **same build** `CP4A.261105.040.A1`
-  (Nov 2026). Note this does NOT make all components identical — see the
-  vermagic finding below.
-- tegu: `tegu-cp4a.261105.040.a1-factory-c2c4d4f6.zip`, sha256
-  `c2c4d4f64f0c33a1a1737af17517a4eacb9910e42c579327bcc484707fcf7bb9` —
-  full-hash verified OK after download.
-- stallion: `stallion-cp4a.261105.040.a1-factory-45cdadb1.zip`, sha256
-  `45cdadb1e34b4dd4462069a36c131ebe3a05d9d4be5f567f9cd61b7c69d5dbe8` —
-  full-hash verified OK after download (twice: initial pull and the dlkm
-  re-pull).
-- Hash provenance limit: both hashes come from LineageOS Gerrit change 513398
-  (vendor vars update) and match the 8-hex prefix in Google's official
-  dl.google.com URLs. They were NOT read from a Google-published checksum page
-  (that page is JS-gated and was not captured).
-- Driver sources: LineageOS mirror
-  `android_kernel_google_gs-6.1_google-modules`, branch `lineage-24.0` —
-  single branch for both devices, so source diffs carry no version drift.
-- Retained payloads (private, analysis only, never published): all
-  `/vendor/bin/hw` service binaries, all `vendor_dlkm` stock kernel modules,
-  vintf manifest, init rc files (stallion: 106; tegu init rc lost to an early
-  extraction bug — minor gap, vintf manifest is the authoritative interface
-  list), subsystem-scoped vendor libs/firmware, sha256 inventory per device.
+- Factory images (Google official host):
+  - `https://dl.google.com/dl/android/aosp/tegu-cp4a.261105.040.a1-factory-c2c4d4f6.zip`
+    sha256 `c2c4d4f64f0c33a1a1737af17517a4eacb9910e42c579327bcc484707fcf7bb9` — verified OK
+  - `https://dl.google.com/dl/android/aosp/stallion-cp4a.261105.040.a1-factory-45cdadb1.zip`
+    sha256 `45cdadb1e34b4dd4462069a36c131ebe3a05d9d4be5f567f9cd61b7c69d5dbe8` — verified OK
+- Checksum provenance: LineageOS Gerrit change
+  `https://review.lineageos.org/c/LineageOS/android_vendor_lineage/+/513398`
+  (vendor vars update). NOT read from a Google-published checksum page (that
+  page is JS-gated and was not captured). Each hash also matches the 8-hex
+  prefix embedded in its official Google URL.
+- Driver/DT sources (same branch both devices, no version drift):
+  `https://github.com/LineageOS/android_kernel_google_gs-6.1_google-modules`
+  branch `lineage-24.0` (radio/samsung/{s5300,s5400},
+  touch/focaltech/{ft3658,ft3683u}, display/panels/{tegu,stallion}) and
+  `https://github.com/LineageOS/android_kernel_google_gs-6.1_devices`
+  branch `lineage-24.0` (google/{stallion,tegu,zuma,zumapro}/dts).
+- Nura kernel base: `https://github.com/derekross/linux-omamobile` pinned
+  ffd33b7 (cpif at drivers/soc/google/cpif, DTs at
+  arch/arm64/boot/dts/exynos/google/).
+- Template port: `https://github.com/luisyr1/komodo-postmarketos`.
 
-## Stock vendor binaries: what the hashes say
+Method: both factory images are build `CP4A.261105.040.A1` (Nov 2026).
+Retained per device (private, analysis only): all `/vendor/bin/hw` service
+binaries, all `vendor_dlkm` kernel modules + modules.load, vintf manifest,
+init rc (stallion: 106 files; tegu init rc lost to an early extraction bug —
+minor gap, vintf is the authoritative interface list), subsystem-scoped
+libs/firmware, sha256 inventory. Counts below are machine-generated from the
+retained payloads.
 
-- vintf `manifest.xml`: **byte-identical** between the devices (158 lines).
-  Same declared HAL interfaces and versions. This is a framework-interface
-  statement only — it says nothing about hardware protocols behind the HALs.
-- Paired `/vendor/bin/hw` service binaries (57 pairs): **51 byte-identical**,
-  6 differ: `android.hardware.audio.service-aidl.aoc`,
-  `android.hardware.gnss-service`, `android.hardware.gnss-service.pixel`
-  (strings-level interface sets identical; binary content differs),
-  `android.hardware.power.stats-service.pixel`, `gnssd`,
-  `vendor.google.radioext@1.0-service`, `wpa_supplicant`.
-- stallion-only services: `gnss_test`, `vendor.google.aam-service`,
-  `vendor.google.ambience_hub-service`.
-- vendor_dlkm modules (vermagic): tegu
-  `6.1.172-android14-11-ga63f728c2f5f-ab16432953`, stallion
-  `6.1.172-android14-11-g2c4d7154031d-ab16432954`. Same base version,
-  DIFFERENT GKI build — per-component version drift exists even under one
-  factory build ID; stock modules from one device would not load on the other
-  device's stock kernel.
-- Neither set can load on the Nura kernel (7.3-rc6-zumapro): vermagic and
-  modversions CRCs mismatch. ABI-evidence statement, not a claim that only the
-  exact 6.1.172 build could work. Practical conclusion: all drivers must be
-  built from source against the Nura kernel; no stock-module reuse.
+## Layer 1 — stock vendor binaries
 
-## dlkm module set diff (what silicon actually differs, binary truth)
+- vintf `manifest.xml`: **byte-identical** (158 lines each). Same declared
+  HAL interfaces/versions. Framework-interface statement only; says nothing
+  about hardware protocols, in either direction.
+- hw service binaries: tegu 57, stallion 60, paired 57:
+  **51 byte-identical, 6 differ** — `android.hardware.audio.service-aidl.aoc`,
+  `android.hardware.gnss-service`, `android.hardware.power.stats-service.pixel`,
+  `gnssd`, `vendor.google.radioext@1.0-service`, `wpa_supplicant`.
+  stallion-only: `gnss_test`, `vendor.google.aam-service`,
+  `vendor.google.ambience_hub-service`. tegu-only: none.
+  Sampled differing pairs (sensors/gnss/health) have identical AIDL symbol
+  sets: content-level, not interface-level, differences.
+- vendor_dlkm vermagic: tegu `6.1.172-android14-11-ga63f728c2f5f-ab16432953`,
+  stallion `6.1.172-android14-11-g2c4d7154031d-ab16432954`. Same base version,
+  DIFFERENT GKI build — per-component drift exists even under one factory
+  build ID; stock modules would not cross-load between the two stock devices.
+- Neither set loads on the Nura kernel (7.3-rc6-zumapro): vermagic +
+  modversions CRC mismatch. ABI-evidence statement only. Practical conclusion:
+  all drivers built from source against the Nura kernel.
+- dlkm module-set diff. stallion-only: `focal_touch.ko`,
+  `ggauge_health_monitor.ko`, `google_ccd.ko`, `ln8282_regulator.ko`,
+  `rt9471_charger.ko`. tegu-only: `hl7132.ko`, `syna_touch.ko`.
+  Touch modules match the known chip split (stallion FocalTech, tegu
+  Synaptics), which cross-validates the device labeling of both extractions.
 
-- stallion-only: `focal_touch.ko` (FT3683U), `ggauge_health_monitor.ko`,
-  `google_ccd.ko`, `ln8282_regulator.ko`, `rt9471_charger.ko`.
-- tegu-only: `hl7132.ko`, `syna_touch.ko` (Synaptics).
+## Layer 2 — charging: CONFLICTING evidence, qualified conclusion
 
-## Charging / battery — corrected from binary evidence
+| Evidence | stallion | tegu |
+| --- | --- | --- |
+| Retail DT include chain (mp → common → charging) | `zumapro-charge-pump-hl7132.dtsi`, node `hl7132@5e`, bus `status="okay"`, no disable override | `zumapro-buck-charge-rt9471.dtsi`, rt9471 `status="okay"` |
+| Shipped vendor_dlkm modules.load | `rt9471_charger.ko`, `ln8282_regulator.ko` (+ max77729/77779) | `hl7132.ko` (+ max77729/77779) |
+| Other-device string in tree | zero rt9471/ln8282 mentions | zero hl7132 mentions |
 
-Earlier source-based readings said "stallion has an HL7132 charge pump" and
-then "HL7132 ships on both". The shipped-module truth: **hl7132.ko is
-tegu-only**. stallion instead ships `rt9471_charger.ko` (Richtek) +
-`ln8282_regulator.ko`. The `.bms-stallion` source dir contains
-`hl7132_charger.c`, but it is not in stallion's shipped module set — source
-presence is not production selection. Port DT keeps the charger node DISABLED
-until stallion's rt9471/ln8282 path and battery profiles are grounded. Never
-enable with copied tegu profiles.
+The two layers disagree on BOTH devices. Reading that reconciles them
+(INFERENCE, marked): each device's main charge-path driver is built into its
+kernel image (not a dlkm module), and the dlkm carries the other path as
+shipped-but-unprobed weight. Under that reading: **stallion = HL7132 charge
+pump (DT-enabled), tegu = RT9471 buck charger (DT-enabled)**. Not verified:
+the retail dtb (dtbo.img mp entry) and built-in module list would settle it;
+that needs the boot images or the device. Regardless of which reading wins:
+the port DT keeps the charger node DISABLED until stallion's own battery
+profiles and charge path are grounded end-to-end. Never enable with copied
+tegu profiles.
 
-## Modem: s5300 (tegu) vs s5400 (stallion)
+## Layer 3 — modem: s5300 (tegu) vs s5400 (stallion)
 
-### Stock device delta (downstream trees, same branch)
+### Stock device delta (downstream, same branch)
 
 84 comparable cpif files: 46 byte-identical, 28 differ (1830 changed lines),
 10 s5300-only, 3 s5400-only (`cp_pmic.c/h`, `cpif_pcie_shim_exynos.h`).
-Wire-relevant files: `shm_ipc.c` identical; `link_device_memory_sbd.c` one
-include line; `link_device_memory.h` ifdef shuffle; `modem_v1.h` +1 GPIO enum
-(`AP2CP_PARTIAL_RST_N`). The 924-line `modem_ctrl_s5100.c` diff is
-power/reset/control-plane glue (partial reset, cp_pmic, MSI debug,
-throughput thresholds), not wire format. Other control deltas:
+Wire-relevant: `shm_ipc.c` identical; `link_device_memory_sbd.c` one include
+line; `link_device_memory.h` ifdef shuffle; `modem_v1.h` +1 GPIO enum
+(`AP2CP_PARTIAL_RST_N`). Control-plane: `modem_ctrl_s5100.c` 924 lines
+(partial reset, cp_pmic, MSI debug, throughput thresholds),
 `link_rx_pktproc.c` 219, `s51xx_pcie.c` 199, `link_device.c` 118.
-
-Interpretation (qualified): the AP↔CP shared-memory wire protocol is the same
-SBD/SHM family on both; s5400 changes concentrate in PCIe shim, power/reset,
-and RX packet processing.
+Interpretation (qualified): same SBD/SHM wire-protocol family; s5400 deltas
+concentrate in PCIe shim, power/reset, RX packet path.
 
 ### vs the CURRENT omamobile implementation
 
-The derekross/linux-omamobile tree carries a mainline-integrated cpif at
-`drivers/soc/google/cpif` — it is NOT a copy of either stock tree
-(~17 files identical to stock, ~25 diverge from both; it adds mainline compat
-shims `cpif-compat.h`, `pcie-gs201-compat.c`). Its DT wiring is
-**s5300-oriented**: `shm_ipc.c` looks up `compatible = "samsung,s5300-modem"`;
-`zumapro-tegu.dts` has the s5300 modem node with stock control lines;
-`zumapro-komodo.dts` has NO modem node — there is no working omamobile s5400
-reference today. omamobile cpif vs stock s5400 diffs: `modem_ctrl_s5100.c`
-1111 lines, `link_rx_pktproc.c` 363, `s51xx_pcie.c` 323, `link_device.c` 271,
-`shm_ipc.c` 104 (mostly DT glue adaptation), `modem_main.c` 46.
+omamobile's cpif (`drivers/soc/google/cpif`) is a mainline-integrated
+adaptation, not a stock copy: ~17 files match stock, ~25 diverge from BOTH
+stock trees; adds shims `cpif-compat.h`, `pcie-gs201-compat.c`. Its DT wiring
+is s5300-oriented: `shm_ipc.c` looks up `compatible = "samsung,s5300-modem"`;
+`zumapro-tegu.dts` carries the s5300 modem node; `zumapro-komodo.dts` has NO
+modem node — no working omamobile s5400 reference exists. omamobile vs stock
+s5400 line diffs: `modem_ctrl_s5100.c` 1111, `link_rx_pktproc.c` 363,
+`s51xx_pcie.c` 323, `link_device.c` 271, `shm_ipc.c` 104 (mostly DT glue),
+`modem_main.c` 46.
 
-Porting path for stallion (API/dependency-qualified, not a wholesale Android
-cpif port): extend the EXISTING omamobile cpif with an s5400 variant — the
-s5400 stock deltas (PCIe shim exynos, cp_pmic, partial-reset GPIO, RX pktproc
-changes) reconciled into omamobile's already-mainline-adapted files, plus a
-stallion modem DT node taking control lines from stock's cpif dtsi (same
-method the tegu node used). The bulk of the IPC framework is already
-mainline-clean in omamobile's tree.
+Porting path (API/dependency-qualified, not a wholesale Android cpif port):
+extend omamobile's cpif with an s5400 variant — the stock s5400 deltas
+(PCIe shim exynos, cp_pmic over bitbang SPMI per
+`zumapro-board-cp-s5400-sit.dtsi`, partial-reset GPIO, RX pktproc changes)
+reconciled into omamobile's adapted files, plus a stallion modem DT node from
+stock's `zuma-cp-s5400-phone-gnss.dtsi` / `zumapro-board-cp-s5400-sit.dtsi`
+(both present downstream; the stallion mp dts includes them). GNSS rides the
+modem (Kepler GNSS core inside it; `samsung,exynos-gnss`), so GNSS depends on
+this work. NOT established: modem firmware protocol (radio image not
+analyzed). Unresolved binary call path: `vendor.google.radioext@1.0-service`
+differs between devices; its IPC semantics into cpif were not reverse
+engineered — UNKNOWN.
 
-NOT established: modem firmware protocol (radio image not analyzed; not
-re-downloaded per scope decision). Binary firmware claims remain UNKNOWN.
-Radio-adjacent userspace (`vendor.google.radioext@1.0-service`) is among the 6
-differing binaries.
+## Layer 4 — touch: ft3658 (tegu) vs ft3683u (stallion)
 
-## Touch: ft3658 (tegu) vs ft3683u (stallion)
+Same `focaltech_*` framework; `focaltech_core.c` 2093 diff lines,
+`focaltech_core.h` 349, `focaltech_ex_fun.c` 1022, `focaltech_spi.c` 38
+(transport near-identical). ft3683u adds `focaltech_goog.c` and a message-type
+enum absent from ft3658: `TOUCH_PROTOCOL_v2 (0x02)`, `TOUCH_EXTRA_MSG (0x08)`,
+`TOUCH_PEN (0x0B)`, `TOUCH_GESTURE (0x80)`, `TOUCH_FW_INIT (0x81)`,
+`TOUCH_DEFAULT_HI_RES (0x82)` — evidence the chip RECOGNIZES additional report
+formats; which mode a retail unit selects is a runtime/config fact, not
+established. Path: adapt omamobile's mainline `focaltech_ft3658.c` with
+ft3683u init/report/fw-update flow from downstream sources.
 
-Same `focaltech_*` framework, chip-specific core: `focaltech_core.c` 2093 diff
-lines, `focaltech_core.h` 349, `focaltech_ex_fun.c` 1022, `focaltech_spi.c`
-38 (transport near-identical). ft3683u adds `focaltech_goog.c` and a new
-message-type enum absent from ft3658: `TOUCH_PROTOCOL_v2 (0x02)`,
-`TOUCH_EXTRA_MSG (0x08)`, `TOUCH_PEN (0x0B)`, `TOUCH_GESTURE (0x80)`,
-`TOUCH_FW_INIT (0x81)`, `TOUCH_DEFAULT_HI_RES (0x82)` — evidence the chip
-RECOGNIZES additional report formats; which mode a retail unit actually
-selects is a config/runtime fact, not established here. Shipped-module truth
-matches: `focal_touch.ko` stallion-only, `syna_touch.ko` tegu-only.
-Effort: adapt omamobile's mainline `focaltech_ft3658.c` with ft3683u init,
-report handling, fw-update flow from downstream sources; exact report
-descriptor and scaling need device testing.
-
-## Panels
+## Layer 5 — panels
 
 tegu dir: `panel-gs-tg4a/b/c.c`; stallion dir: `panel-gs-staea.c` only; zero
 shared files. `display/common/panels` holds only `panel-gs-simple.c`, so
 stallion's tg4b/tg4c DT alternates rely on the tegu-dir sources. staea: 1514
-lines / 156 hex cmd bytes; tg4c: 1441 / 247. Mainline (derekross): tg4c yes
-(via tegu), staea no. Per-unit panel unknown until read from the device.
+lines / 156 hex cmd bytes; tg4c: 1441 / 247. Mainline (derekross): tg4c yes,
+staea no. Per-unit panel unknown until read from the device.
 
-## Unchanged silicon
+## Layer 6 — unchanged silicon
 
-Wi-Fi/BT BCM4383 and GPS BCM47765 on both — though `wpa_supplicant` and the
-gnss binaries are among the 6 differing service binaries (build/config-level;
-interface strings identical in sampled checks).
+Wi-Fi/BT BCM4383, GPS BCM47765 (host-side) on both. Note `wpa_supplicant` and
+the gnss binaries are among the 6 differing service binaries (sampled AIDL
+strings identical).
 
-## Effort summary
+## Effort assessment
 
-| Subsystem | Delta (evidence) | Path | Risk |
-| --- | --- | --- | --- |
-| Kernel DT | stallion DTS draft compiles clean | tegu DTS + downstream stallion DT | low |
-| Modem | same SBD/SHM wire family; omamobile cpif is s5300-wired, no s5400 reference | extend omamobile cpif with s5400 variant + stallion DT node | high |
-| Touch | new report formats; 2k-line core diff | adapt mainline ft3658 driver | medium |
-| Panel | no shared files; staea no mainline driver | new mainline panel driver (or unit has tg4c) | medium |
-| Charging | stallion = rt9471+ln8282 (binary truth) | keep disabled until grounded | high if wrong (safety) |
-| Vendor HAL services | 51/57 binaries identical; vintf identical | userspace mostly reusable | low |
-| Wi-Fi/BT/GPS | same chips; gnss/wpa binaries differ | reuse tegu path, verify firmware | low-medium |
+| Subsystem | Grounded tasks | Uncertainties |
+| --- | --- | --- |
+| Kernel DT | stallion DTS draft compiles clean; refine from downstream stallion dts | per-unit facts |
+| Modem | (1) reconcile stock s5400 deltas (1830 diff lines; cp_pmic, PCIe shim, partial reset, RX pktproc) into omamobile's adapted cpif; (2) stallion modem DT node from stock s5400 dtsi set; (3) runtime bring-up + validation on device | firmware protocol UNKNOWN; radioext service call path not RE'd; power sequencing on real unit; no existing omamobile s5400 reference |
+| Touch | adapt mainline ft3658 driver: ft3683u init, new report msg types, fw update flow | unit-selected report mode unknown |
+| Panel | port staea driver (1514-line downstream source) or confirm unit ships tg4c (mainline exists) | per-unit panel |
+| Charging | keep disabled; when grounded: stallion battery profiles + resolve DT-vs-dlkm conflict from retail dtb/device | which reading is correct (safety-relevant) |
+| Vendor HAL userspace | 51/57 binaries identical → reuse patterns from komodo/tegu packaging | the 6 differing binaries mostly ride hardware deltas above |
+| Wi-Fi/BT/GPS | reuse tegu path for bcm4383; GNSS blocked on modem | wpa_supplicant/gnssd binary diffs unexplained |
 
 ## Limits
 
 - No disassembly-level RE; binary claims are hash/symbol/string/vermagic
-  level.
-- Modem firmware (radio image) not analyzed.
+  level. Where a binary diff is unresolved (radioext, gnssd, wpa_supplicant),
+  it is named UNKNOWN above rather than analyzed.
+- Modem firmware (radio image) not analyzed; not re-downloaded (scope
+  decision: inventory alone was not the ask).
 - AIDL/vintf identity is framework-interface evidence, not hardware-protocol
-  evidence — in both directions.
-- Per-unit facts (panel, touch chip, product ID) unknown until read from the
-  actual device.
+  evidence, in both directions.
+- Per-unit facts (panel, touch chip, product ID, selected touch mode) unknown
+  until read from the actual device.
 - Build success against the Nura kernel is not a bootability claim.
