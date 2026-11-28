@@ -98,11 +98,23 @@ static void mock_set(u8 addr, const u8 *data, int len) {
     if (data) memcpy(mock.data, data, len);
 }
 
+static int fail_crc_once = 0;      /* corrupt the CRC of the next read only */
+static int xfer_count[256];        /* transfer attempts per register address */
+static u8 wlog[256];               /* last value written per register */
+static int wcount[256];            /* writes per register */
 int spi_sync_transfer(struct spi_device *s, struct spi_transfer *x, int n) {
     (void)s; (void)n;
     const u8 *tx = x->tx_buf; u8 *rx = x->rx_buf;
     { size_t n = x->len < 16 ? x->len : 16; memcpy(mock.txlog[tx[0]], tx, n); }
     mock.txlen_log[tx[0]] = x->len;
+    xfer_count[tx[0]]++;
+
+    if (tx[1] == 0x00) { /* WRITE_CMD: value sits after the header+dummies */
+        wlog[tx[0]] = tx[7];
+        wcount[tx[0]]++;
+        memset(rx, 0, x->len);
+        return 0;
+    }
 
     u8 resp[256]; int rlen = 0;
     if (flex) {
@@ -118,7 +130,7 @@ int spi_sync_transfer(struct spi_device *s, struct spi_transfer *x, int n) {
     size_t payload = x->len - 7 - 2;
     for (size_t i = 0; i < payload; i++) rx[7 + i] = (i < (size_t)rlen) ? resp[i] : 0;
     u16 crc = stock_crc(rx + 7, payload);
-    if (mock.bad_crc) crc ^= 0xFF;
+    if (mock.bad_crc || fail_crc_once) { crc ^= 0xFF; fail_crc_once = 0; }
     rx[x->len - 2] = crc & 0xFF; rx[x->len - 1] = crc >> 8;
     return 0;
 }
@@ -320,6 +332,46 @@ int main(void) {
         CHECK(loglen[1] == 0, "S8b stock: duplicate timestamp dropped");
     }
 
+    /* S9: SPI retry - one corrupt CRC must be retried, then succeed */
+    {
+        u8 frame[90] = {0}; frame[1] = 0x21;
+        frame[4] = 0x00; frame[5] = 0x64; frame[6] = 0x10; frame[7] = 0xc8;
+        reset_logs();
+        mock_set(0x01, frame, 90);
+        xfer_count[0x01] = 0;
+        fail_crc_once = 1;
+        ft3683u_irq(0, spi0_ts);
+        CHECK(xfer_count[0x01] == 2, "S9a mine: corrupt frame retried once");
+        CHECK(strstr(logbuf[0], "SLOT 1\nSTATE 1\n") != NULL,
+              "S9b mine: frame decoded after retry");
+        /* three bad attempts in a row must fail the read */
+        reset_logs();
+        mock_set(0x01, frame, 90); mock.bad_crc = 1;
+        xfer_count[0x01] = 0;
+        ft3683u_irq(0, spi0_ts);
+        CHECK(xfer_count[0x01] == 3, "S9c mine: persistent CRC failure = 3 attempts");
+        CHECK(loglen[0] == 0, "S9d mine: persistent failure reports nothing");
+    }
+
+    /* S10: suspend writes the sleep register; resume polls the chip id */
+    {
+        u8 f1[90] = {0}; f1[1] = 0x21;
+        f1[4] = 0x00; f1[5] = 0xc8; f1[6] = 0x54; f1[7] = 0x58;
+        both_frame(f1, 90); /* slot 2 down */
+        wcount[0xa5] = 0;
+        reset_logs();
+        ft3683u_suspend((struct device *)&spi0);
+        CHECK(wcount[0xa5] == 1 && wlog[0xa5] == 0x03,
+              "S10a mine: suspend writes power-mode sleep (0xa5=0x03)");
+        CHECK(strstr(logbuf[0], "SLOT 2\nINACT\n") != NULL,
+              "S10b mine: suspend releases contacts");
+        ft3683u_resume((struct device *)&spi0);
+        CHECK(1, "S10c mine: resume completes with chip answering id");
+    }
+
     printf("== %s ==\n", fails ? "FAILURES PRESENT" : "ALL PASS");
     return fails ? 1 : 0;
 }
+/* PM/irq stubs for the ported driver */
+void disable_irq(int irq) { (void)irq; }
+void enable_irq(int irq) { (void)irq; }

@@ -46,7 +46,7 @@ int spi_sync_transfer(struct spi_device*, struct spi_transfer*, int);
 #define spi_set_drvdata(d,v) ((d)->drvdata=(v))
 struct of_device_id { char compatible[32]; };
 struct spi_device_id { char name[32]; };
-struct spi_driver { struct { const char *name; const struct of_device_id *of_match_table; } driver; const struct spi_device_id *id_table; int (*probe)(struct spi_device*); };
+struct spi_driver { struct { const char *name; const struct of_device_id *of_match_table; const void *pm; } driver; const struct spi_device_id *id_table; int (*probe)(struct spi_device*); };
 #define module_spi_driver(x)
 #define MODULE_DEVICE_TABLE(t,x)
 #define MODULE_DESCRIPTION(x)
@@ -87,3 +87,9 @@ static inline u32 get_unaligned_be32(const void*p){ const u8*b=p; return ((u32)b
 #ifndef EV_KEY
 #define EV_KEY 0x01
 #endif
+void disable_irq(int);
+void enable_irq(int);
+#define to_spi_device(d) ((struct spi_device *)(d))
+static inline void *spi_get_drvdata(struct spi_device *s) { return s->drvdata; }
+struct dev_pm_ops { int (*suspend)(struct device *); int (*resume)(struct device *); };
+#define SYSTEM_SLEEP_PM_OPS(s, r) .suspend = s, .resume = r

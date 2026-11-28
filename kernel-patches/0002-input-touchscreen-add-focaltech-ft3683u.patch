@@ -77,10 +77,10 @@ index 6da5860c6..f1ac01228 100644
  obj-$(CONFIG_TOUCHSCREEN_TOUCHIT213)	+= touchit213.o
 diff --git a/drivers/input/touchscreen/focaltech_ft3683u.c b/drivers/input/touchscreen/focaltech_ft3683u.c
 new file mode 100644
-index 000000000..5bf0610e3
+index 000000000..de5bfb349
 --- /dev/null
 +++ b/drivers/input/touchscreen/focaltech_ft3683u.c
-@@ -0,0 +1,516 @@
+@@ -0,0 +1,611 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * FocalTech FT3683U touchscreen driver (SPI)
@@ -151,7 +151,9 @@ index 000000000..5bf0610e3
 +/* FTS_CHIP_TYPE_MAPPING[0] in focaltech_common.h for FTS_CHIP_TYPE _FT3683U */
 +#define FT3683U_CHIP_ID		0x90
 +
++#define FT3683U_WRITE_CMD	0x00
 +#define FT3683U_READ_CMD	0xa0
++#define FT3683U_READ_RETRIES	3
 +#define FT3683U_STATUS_ERR	0xa0
 +#define FT3683U_HEADER_LEN	4
 +#define FT3683U_DUMMY_LEN	3
@@ -179,6 +181,9 @@ index 000000000..5bf0610e3
 +#define FT3683U_V2_BASE		4
 +/* raw coordinates are pixel * 16 */
 +#define FT3683U_V2_COORD_SCALE	16
++
++#define FT3683U_REG_POWER_MODE	0xa5
++#define FT3683U_POWER_MODE_SLEEP	0x03
 +
 +#define FT3683U_EVENT_DOWN	0
 +#define FT3683U_EVENT_UP	1
@@ -231,21 +236,63 @@ index 000000000..5bf0610e3
 +	ts->tx[3] = data_len & 0xff;
 +	xfer.len = xfer_len;
 +
-+	ret = spi_sync_transfer(ts->spi, &xfer, 1);
-+	fsleep(FT3683U_CS_HIGH_US);
-+	if (ret)
-+		return ret;
++	/* stock: up to SPI_RETRY_NUMBER attempts on transfer error, a set
++	 * status byte, or a CRC mismatch, with a CS-high delay between tries */
++	{
++		int attempt;
 +
-+	if (ts->rx[3] & FT3683U_STATUS_ERR)
-+		return -EIO;
++		for (attempt = 0; attempt < FT3683U_READ_RETRIES; attempt++) {
++			ret = spi_sync_transfer(ts->spi, &xfer, 1);
++			fsleep(FT3683U_CS_HIGH_US);
++			if (ret)
++				continue;
++			if (ts->rx[3] & FT3683U_STATUS_ERR) {
++				ret = -EIO;
++				continue;
++			}
++			crc = crc_ccitt(0xffff, &ts->rx[FT3683U_DATA_POS],
++					xfer_len - FT3683U_DATA_POS - FT3683U_CRC_LEN);
++			if (crc != get_unaligned_le16(&ts->rx[xfer_len - FT3683U_CRC_LEN])) {
++				ret = -EBADMSG;
++				continue;
++			}
++			memcpy(data, &ts->rx[FT3683U_DATA_POS], len);
++			return 0;
++		}
++	}
++	return ret;
++}
 +
-+	crc = crc_ccitt(0xffff, &ts->rx[FT3683U_DATA_POS],
-+			xfer_len - FT3683U_DATA_POS - FT3683U_CRC_LEN);
-+	if (crc != get_unaligned_le16(&ts->rx[xfer_len - FT3683U_CRC_LEN]))
-+		return -EBADMSG;
++/*
++ * Register write: stock framing is addr, WRITE_CMD, length, dummies, data,
++ * no CRC, same 3-attempt retry on transfer error or a set status byte.
++ */
++static int ft3683u_write_reg(struct ft3683u *ts, u8 addr, u8 val)
++{
++	struct spi_transfer xfer = {
++		.tx_buf = ts->tx,
++		.rx_buf = ts->rx,
++		.bits_per_word = 8,
++	};
++	int attempt, ret;
 +
-+	memcpy(data, &ts->rx[FT3683U_DATA_POS], len);
-+	return 0;
++	memset(ts->tx, 0, FT3683U_DATA_POS + 1);
++	ts->tx[0] = addr;
++	ts->tx[1] = FT3683U_WRITE_CMD;
++	ts->tx[2] = 0;
++	ts->tx[3] = 1;
++	ts->tx[FT3683U_DATA_POS] = val;
++	xfer.len = FT3683U_DATA_POS + 1;
++
++	for (attempt = 0; attempt < FT3683U_READ_RETRIES; attempt++) {
++		ret = spi_sync_transfer(ts->spi, &xfer, 1);
++		fsleep(FT3683U_CS_HIGH_US);
++		if (!ret && !(ts->rx[3] & FT3683U_STATUS_ERR))
++			return 0;
++		if (!ret)
++			ret = -EIO;
++	}
++	return ret;
 +}
 +
 +static int ft3683u_read_reg(struct ft3683u *ts, u8 addr, u8 *val)
@@ -433,6 +480,53 @@ index 000000000..5bf0610e3
 +	input_sync(ts->input);
 +}
 +
++/*
++ * Stock PM for an incell panel keeps power on: suspend disables the IRQ,
++ * writes the power-mode sleep register and releases all contacts; resume
++ * releases, waits for the chip to answer its id again and re-enables the
++ * IRQ (fts_ts_suspend / fts_ts_resume, is_incell branch).
++ */
++static int ft3683u_suspend(struct device *dev)
++{
++	struct ft3683u *ts = spi_get_drvdata(to_spi_device(dev));
++	int ret;
++
++	disable_irq(ts->spi->irq);
++	ret = ft3683u_write_reg(ts, FT3683U_REG_POWER_MODE,
++				FT3683U_POWER_MODE_SLEEP);
++	if (ret)
++		dev_err(dev, "sleep command failed: %d\n", ret);
++	ft3683u_release_all(ts);
++	return 0;
++}
++
++static int ft3683u_resume(struct device *dev)
++{
++	struct ft3683u *ts = spi_get_drvdata(to_spi_device(dev));
++	u8 id = 0;
++	int attempt, ret = -ETIMEDOUT;
++
++	ft3683u_release_all(ts);
++
++	/* stock fts_wait_tp_to_valid: poll the chip id until the fw answers */
++	for (attempt = 0; attempt < 25; attempt++) {
++		if (!ft3683u_read_reg(ts, FT3683U_REG_CHIP_ID, &id) &&
++		    id == FT3683U_CHIP_ID) {
++			ret = 0;
++			break;
++		}
++		msleep(20);
++	}
++	enable_irq(ts->spi->irq);
++	if (ret)
++		dev_err(dev, "touch controller did not wake\n");
++	return ret;
++}
++
++static const struct dev_pm_ops ft3683u_pm = {
++	SYSTEM_SLEEP_PM_OPS(ft3683u_suspend, ft3683u_resume)
++};
++
 +static irqreturn_t ft3683u_irq(int irq, void *dev_id)
 +{
 +	struct ft3683u *ts = dev_id;
@@ -589,6 +683,7 @@ index 000000000..5bf0610e3
 +	.driver = {
 +		.name = "ft3683u",
 +		.of_match_table = ft3683u_of_match,
++		.pm = &ft3683u_pm,
 +	},
 +	.id_table = ft3683u_spi_ids,
 +	.probe = ft3683u_probe,
