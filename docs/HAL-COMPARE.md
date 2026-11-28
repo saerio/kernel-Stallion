@@ -123,10 +123,12 @@ binary-wide) — consistent with a rebuild from modified source, not a single
 localized patch. The only semantic string-level delta found: display
 coexistence sysfs paths (panel0-backlight/ssc_en, dsi2host hs_clock,
 dwc_dptx link_rate), tracking the panel/DSI topology change. No modem IPC
-device-node or symbol changes. LIMIT: this does not explain every
-codegen hunk and does NOT prove unchanged radio semantics; establishing
-that needs function-level semantic diffing or the device. Radio-semantics
-verdict: UNKNOWN, not "probably unchanged".
+device-node or symbol changes. LIMITS: the normalization strips immediates — protocol constants changed
+between builds would be invisible to this count, so the diff size is not a
+semantic distance. The count also does not explain every codegen hunk, and
+none of this proves unchanged radio semantics; establishing that needs
+function-level semantic diffing or the device. Radio-semantics verdict:
+UNKNOWN, not "probably unchanged".
 
 ## Layer 4 — touch: ft3658 (tegu) vs ft3683u (stallion)
 
