@@ -1,6 +1,6 @@
-From 35a71c05b427bfbc059594741979ab3b114b6e19 Mon Sep 17 00:00:00 2001
+From a71a972e99962e61978978e3a902ee6e689f3c60 Mon Sep 17 00:00:00 2001
 From: "Q (Instinct)" <qqx@mail.instinct.com>
-Date: Sat, 28 Nov 2026 22:17:06 +0100
+Date: Sat, 28 Nov 2026 21:18:07 +0000
 Subject: [PATCH] arm64: dts: exynos: google: add zumapro-stallion (Pixel 10a)
  first-light board file
 
@@ -12,24 +12,32 @@ staea/tg4b/tg4c). Unverified on hardware; see STALLION-TODO markers.
 
 By Instinct
 ---
- arch/arm64/boot/dts/exynos/google/Makefile    |    1 +
+ arch/arm64/boot/dts/exynos/google/Makefile    |    2 +
  .../dts/exynos/google/zumapro-stallion.dts    | 1058 +++++++++++++++++
- 2 files changed, 1059 insertions(+)
+ 2 files changed, 1060 insertions(+)
  create mode 100644 arch/arm64/boot/dts/exynos/google/zumapro-stallion.dts
 
 diff --git a/arch/arm64/boot/dts/exynos/google/Makefile b/arch/arm64/boot/dts/exynos/google/Makefile
-index 3f8e377..31bb744 100644
+index 1a6b32284..f513acc96 100644
 --- a/arch/arm64/boot/dts/exynos/google/Makefile
 +++ b/arch/arm64/boot/dts/exynos/google/Makefile
-@@ -22,4 +22,5 @@ DTC_FLAGS_gs201-lynx += -@
- DTC_FLAGS_gs201-panther += -@
- DTC_FLAGS_zuma-akita += -@
+@@ -12,6 +12,7 @@ dtb-$(CONFIG_ARCH_EXYNOS) += \
+ 	zuma-husky.dtb \
+ 	zumapro-comet.dtb \
+ 	zumapro-komodo.dtb \
++	zumapro-stallion.dtb \
+ 	zumapro-tegu.dtb
+ 
+ # ABL applies board overlays, so keep symbols for labels
+@@ -26,4 +27,5 @@ DTC_FLAGS_zuma-akita += -@
  DTC_FLAGS_zuma-husky += -@
+ DTC_FLAGS_zumapro-comet += -@
+ DTC_FLAGS_zumapro-komodo += -@
 +DTC_FLAGS_zumapro-stallion += -@
  DTC_FLAGS_zumapro-tegu += -@
 diff --git a/arch/arm64/boot/dts/exynos/google/zumapro-stallion.dts b/arch/arm64/boot/dts/exynos/google/zumapro-stallion.dts
 new file mode 100644
-index 0000000..f694574
+index 000000000..f694574cd
 --- /dev/null
 +++ b/arch/arm64/boot/dts/exynos/google/zumapro-stallion.dts
 @@ -0,0 +1,1058 @@
@@ -1092,5 +1100,5 @@ index 0000000..f694574
 +	status = "okay";
 +};
 -- 
-2.34.1
+2.47.3
 
