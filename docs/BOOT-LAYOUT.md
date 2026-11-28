@@ -92,15 +92,18 @@ adapted from Omamobile's bin/omamobile boot packing):
 Implication for the "unchanged 9a/komodo build boots" hypothesis: the
 existing images carry their own board ids; stallion's 0x61306/0x010000 is
 in none of them. If the required-match claim holds, an unchanged image does
-NOT boot on stallion: minimum change is rebuilding dtbo.img with the
-stallion id (empty overlay, a 4-byte id swap) and repacking
-vendor_kernel_boot with zumapro-stallion.dtb (already in our tree,
-compiled clean). Everything else is board-agnostic: header v4, same
-declared partition sizes, pagesize 0x800, bring-up vendor_cmdline, and the
-milestone-1 root is a RAM-resident Alpine minirootfs INSIDE the initramfs
-(ram-rescue), so no rootfs partition/device identification is needed at
-first boot; a later pmOS rootfs is found by GPT label, also
-device-agnostic.
+NOT boot on stallion. Minimum adaptation is TWO small rebuilds, not one:
+(1) dtbo.img with the stallion id (empty overlay, only the id/rev values
+change) and (2) vendor_kernel_boot repacked with zumapro-stallion.dtb
+(already in our tree, compiled clean). The shared, board-independent
+parts: header v4, same declared partition sizes, pagesize 0x800, and the
+milestone-1 root being a RAM-resident Alpine minirootfs INSIDE the
+initramfs (ram-rescue), so no rootfs partition/device identification is
+needed at first boot; a later pmOS rootfs is found by GPT label, also
+device-agnostic. NOT established as board-agnostic and still needing
+verification: the bring-up vendor_cmdline values (they are komodo's),
+memory/firmware configuration carried in the packed DTB, and AVB rollback
+state on the stallion unit.
 
 AVB note: komodo signs all five images with the AOSP testkey and pins
 rollback index/os props to stock build CP4A.261105.040.A1 values, with an
@@ -117,3 +120,13 @@ images not retained), and unlock remains a prerequisite.
   overlay); claimed-required by omamobile/komodo, not verified by us.
 - Boot-image header fields of the actual stock boot.img/vendor_boot.img
   (header v4 is build-declared; images not retained).
+
+## Source URLs (verified live 2026-11-28)
+
+- https://github.com/LineageOS/android_device_google_zumapro/blob/lineage-24.0/BoardConfig-common.mk
+- https://github.com/LineageOS/android_device_google_zumapro/blob/lineage-24.0/BoardConfig-16k-common.mk
+- https://github.com/luisyr1/komodo-postmarketos/blob/main/scripts/mkimages.sh
+- https://github.com/luisyr1/komodo-postmarketos/blob/main/device/komodo-board-overlay.dts
+- https://github.com/luisyr1/komodo-postmarketos/blob/main/scripts/mkinitramfs.sh
+- https://github.com/LineageOS/android_kernel_google_gs-6.1_devices/blob/lineage-24.0/google/stallion/dts/zumapro-stallion-mp.dts
+- https://github.com/LineageOS/android_kernel_google_gs-6.1_devices/blob/lineage-24.0/google/tegu/dts/zumapro-tegu-mp.dts
