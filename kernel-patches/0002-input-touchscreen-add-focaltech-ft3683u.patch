@@ -77,10 +77,10 @@ index 6da5860c6..f1ac01228 100644
  obj-$(CONFIG_TOUCHSCREEN_TOUCHIT213)	+= touchit213.o
 diff --git a/drivers/input/touchscreen/focaltech_ft3683u.c b/drivers/input/touchscreen/focaltech_ft3683u.c
 new file mode 100644
-index 000000000..de5bfb349
+index 000000000..2b3789a10
 --- /dev/null
 +++ b/drivers/input/touchscreen/focaltech_ft3683u.c
-@@ -0,0 +1,611 @@
+@@ -0,0 +1,636 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * FocalTech FT3683U touchscreen driver (SPI)
@@ -182,6 +182,7 @@ index 000000000..de5bfb349
 +/* raw coordinates are pixel * 16 */
 +#define FT3683U_V2_COORD_SCALE	16
 +
++#define FT3683U_REG_RESET	0xb6
 +#define FT3683U_REG_POWER_MODE	0xa5
 +#define FT3683U_POWER_MODE_SLEEP	0x03
 +
@@ -596,7 +597,7 @@ index 000000000..de5bfb349
 +	struct device *dev = &spi->dev;
 +	struct ft3683u *ts;
 +	u8 fw = 0;
-+	int ret;
++	int attempt, ret;
 +
 +	ts = devm_kzalloc(dev, sizeof(*ts), GFP_KERNEL);
 +	if (!ts)
@@ -632,7 +633,25 @@ index 000000000..de5bfb349
 +	if (ret)
 +		return ret;
 +
-+	ret = ft3683u_wait_ready(ts);
++	/*
++	 * Stock probe: reset (firmware reset reg 0xb6 + gpio pulse, 200ms
++	 * settle) then read the chip id, up to three tries before giving
++	 * up on the controller (fts_ts_probe_entry, !FTS_CHIP_IDC branch,
++	 * fts_reset_proc, FTS_RESET_INTERVAL).
++	 */
++	for (attempt = 0; attempt < FT3683U_READ_RETRIES; attempt++) {
++		if (attempt) {
++			ft3683u_write_reg(ts, FT3683U_REG_RESET, 1);
++			msleep(20);
++			gpiod_set_value_cansleep(ts->reset_gpio, 1);
++			msleep(1);
++			gpiod_set_value_cansleep(ts->reset_gpio, 0);
++			msleep(FT3683U_BOOT_MS);
++		}
++		ret = ft3683u_wait_ready(ts);
++		if (!ret)
++			break;
++	}
 +	if (ret)
 +		return ret;
 +	ft3683u_read_reg(ts, FT3683U_REG_FW_VER, &fw);
@@ -659,12 +678,18 @@ index 000000000..de5bfb349
 +	if (ret)
 +		return ret;
 +
++	/* stock registers the interrupt last, after the input device */
++	ret = input_register_device(ts->input);
++	if (ret)
++		return dev_err_probe(dev, ret,
++				     "cannot register the input device\n");
++
 +	ret = devm_request_threaded_irq(dev, spi->irq, NULL, ft3683u_irq,
 +					IRQF_ONESHOT, "ft3683u", ts);
 +	if (ret)
 +		return dev_err_probe(dev, ret, "cannot request the interrupt\n");
 +
-+	return input_register_device(ts->input);
++	return 0;
 +}
 +
 +static const struct of_device_id ft3683u_of_match[] = {
