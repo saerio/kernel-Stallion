@@ -116,9 +116,17 @@ stock's `zuma-cp-s5400-phone-gnss.dtsi` / `zumapro-board-cp-s5400-sit.dtsi`
 (both present downstream; the stallion mp dts includes them). GNSS rides the
 modem (Kepler GNSS core inside it; `samsung,exynos-gnss`), so GNSS depends on
 this work. NOT established: modem firmware protocol (radio image not
-analyzed). Unresolved binary call path: `vendor.google.radioext@1.0-service`
-differs between devices; its IPC semantics into cpif were not reverse
-engineered — UNKNOWN.
+analyzed). `vendor.google.radioext@1.0-service` bounded disassembly
+(llvm-objdump, layout-normalized): 131 functions each; pervasive small
+codegen diffs (~1730/16k normalized instruction lines, 423 hunks,
+binary-wide) — consistent with a rebuild from modified source, not a single
+localized patch. The only semantic string-level delta found: display
+coexistence sysfs paths (panel0-backlight/ssc_en, dsi2host hs_clock,
+dwc_dptx link_rate), tracking the panel/DSI topology change. No modem IPC
+device-node or symbol changes. LIMIT: this does not explain every
+codegen hunk and does NOT prove unchanged radio semantics; establishing
+that needs function-level semantic diffing or the device. Radio-semantics
+verdict: UNKNOWN, not "probably unchanged".
 
 ## Layer 4 — touch: ft3658 (tegu) vs ft3683u (stallion)
 
@@ -151,7 +159,7 @@ strings identical).
 | Subsystem | Grounded tasks | Uncertainties |
 | --- | --- | --- |
 | Kernel DT | stallion DTS draft compiles clean; refine from downstream stallion dts | per-unit facts |
-| Modem | (1) reconcile stock s5400 deltas (1830 diff lines; cp_pmic, PCIe shim, partial reset, RX pktproc) into omamobile's adapted cpif; (2) stallion modem DT node from stock s5400 dtsi set; (3) runtime bring-up + validation on device | firmware protocol UNKNOWN; radioext service call path not RE'd; power sequencing on real unit; no existing omamobile s5400 reference |
+| Modem | (1) reconcile stock s5400 deltas (1830 diff lines; cp_pmic, PCIe shim, partial reset, RX pktproc) into omamobile's adapted cpif, WITH the s5400 variant actually selected in config/DT (a disabled-modem DT compile validates nothing); (2) stallion modem DT node from stock s5400 dtsi set; (3) runtime bring-up + validation on device | firmware protocol UNKNOWN; radioext codegen diff unexplained beyond display paths (radio semantics UNKNOWN); power sequencing on real unit; no existing omamobile s5400 reference |
 | Touch | adapt mainline ft3658 driver: ft3683u init, new report msg types, fw update flow | unit-selected report mode unknown |
 | Panel | port staea driver (1514-line downstream source) or confirm unit ships tg4c (mainline exists) | per-unit panel |
 | Charging | keep disabled; when grounded: stallion battery profiles + resolve DT-vs-dlkm conflict from retail dtb/device | which reading is correct (safety-relevant) |
