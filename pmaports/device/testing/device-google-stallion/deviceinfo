@@ -1,0 +1,38 @@
+# Reference: <https://postmarketos.org/deviceinfo>
+# Adapted from the komodo port's device-google-komodo (same zumapro
+# platform); comments there explain each field. UNVERIFIED on hardware.
+deviceinfo_format_version="0"
+deviceinfo_name="Google Pixel 10a"
+deviceinfo_manufacturer="Google"
+deviceinfo_codename="google-stallion"
+deviceinfo_year="2026"
+deviceinfo_dtb="exynos/google/zumapro-stallion"
+deviceinfo_arch="aarch64"
+
+# Device related
+deviceinfo_chassis="handset"
+deviceinfo_drm="true"
+deviceinfo_getty="ttyGS0;115200"
+
+# Bootloader related
+# "none" on purpose, as on komodo: `pmbootstrap flasher` would write the
+# ACTIVE slot (slot A = stock Android). Slot B images are built and
+# flashed by hand with the scripts in this repository (komodo pattern).
+deviceinfo_flash_method="none"
+deviceinfo_generate_bootimg="true"
+deviceinfo_header_version="4"
+deviceinfo_flash_pagesize="2048"
+deviceinfo_flash_kernel_on_update="false"
+deviceinfo_flash_sparse="false"
+# UFS: 4096-byte logical sectors on zumapro
+deviceinfo_rootfs_image_sector_size="4096"
+deviceinfo_partition_type="gpt"
+deviceinfo_root_filesystem="ext4"
+
+# USB gadget (komodo values; UDC is SoC-level, verify on the unit)
+deviceinfo_usb_idVendor="0x1D6B"
+deviceinfo_usb_idProduct="0x0104"
+deviceinfo_usb_serialnumber="pmos-stallion"
+deviceinfo_usb_network_function="ncm.usb0"
+deviceinfo_usb_network_udc="11210000.usb"
+deviceinfo_usb_network_host_addr="02:73:74:61:6c:01"

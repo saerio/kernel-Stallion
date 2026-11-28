@@ -1,0 +1,42 @@
+# Reference: <https://postmarketos.org/devicepkg>
+# Adapted from device-google-komodo (luisyr1/komodo-postmarketos, MIT).
+# The komodo port's slot-B tooling (komodo-bootctl.c, boot-success units,
+# UFS read-only guard, unudhcpd.conf, modprobe policy) is the model for
+# the equivalent stallion files; port them after first boot, with the
+# devinfo layout re-verified on the unit.
+maintainer="stallion port <stallion@example.invalid>"
+pkgname=device-google-stallion
+pkgdesc="Google Pixel 10a"
+pkgver=1
+pkgrel=0
+url="https://postmarketos.org"
+license="MIT AND Apache-2.0"
+arch="aarch64"
+options="!check !archcheck"
+depends="
+	android-tools-mkbootimg
+	linux-google-zumapro
+	postmarketos-base
+"
+makedepends="devicepkg-dev"
+subpackages="$pkgname-systemd"
+source="
+	deviceinfo
+	kernel-cmdline.conf
+"
+
+build() {
+	devicepkg_build $startdir $pkgname
+}
+
+package() {
+	devicepkg_package $startdir $pkgname
+}
+
+systemd() {
+	pkgdesc="$pkgdesc (systemd: login prompt on the USB serial console)"
+	install_if="$pkgname=$pkgver-r$pkgrel systemd"
+	mkdir -p "$subpkgdir"/usr/lib/systemd/system/getty.target.wants
+	ln -s ../serial-getty@.service \
+		"$subpkgdir"/usr/lib/systemd/system/getty.target.wants/serial-getty@ttyGS0.service
+}
