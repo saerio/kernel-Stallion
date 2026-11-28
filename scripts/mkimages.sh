@@ -81,10 +81,22 @@ AVB_ROLLBACK_INDEX=1793836800
 AVB_SECURITY_PATCH=2026-11-05
 DTBO_ID=0x61306
 DTBO_REV=0x10000
-# STALLION TODO: these partition sizes are the komodo model values, NOT
-# verified against the stallion stock GPT or AVB footers. Verify from the
-# stallion factory images (CP4A.261105.040.A1) before any flash; the build
-# still fails if an image plus its AVB footer does not fit the declared size.
+
+# The OS/AVB values above are carried from the komodo layout for build
+# CP4A.261105.040.A1. They are NOT verified against stallion stock
+# vbmeta/footers, and a rollback index higher than the unit's stock state
+# can trip anti-rollback. So they block the build unless the caller
+# explicitly accepts experimental, not-flashable outputs.
+if [[ ${STALLION_UNVERIFIED_AVB_VALUES:-0} != 1 ]]; then
+  die "os_version/patch/rollback/security_patch sin verificar contra el vbmeta stock de stallion; exporta STALLION_UNVERIFIED_AVB_VALUES=1 para construir imagenes experimentales marcadas NOT FOR FLASH"
+fi
+# Partition sizes: declared values, shared by all zumapro devices, from
+# device/google/zumapro BoardConfig-common.mk lineage-24.0 lines 206-212
+# (github.com/LineageOS/android_device_google_zumapro): boot 0x4000000,
+# init_boot 0x800000, vendor_boot 0x4000000, vendor_kernel_boot 0x4000000,
+# dtbo 0x1000000. Neither stallion nor tegu LineageOS makefiles override
+# them. Build-declared, not unit-read: confirm against the unit GPT or the
+# stock AVB footers before any flash.
 declare -A PART_SIZE=(
   [boot]=0x4000000
   [init_boot]=0x800000
@@ -124,6 +136,7 @@ umask 022
 mkdir -p "$OUT"
 [[ ! -L $OUT ]] || die "STALLION_IMG_DIR es un enlace simbolico"
 rm -f "$OUT"/*.img "$OUT"/*.cpio "$OUT"/*.lz4 "$OUT"/*.dtb "$OUT"/*.dtbo "$OUT"/SHA256SUMS "$OUT"/BUILDINFO
+printf '%s\n' "NOT FOR FLASH - built with os_version/patch/rollback/security_patch values NOT verified against stallion stock vbmeta (see scripts/mkimages.sh). Do not flash these images to a device." > "$OUT"/NOT_FOR_FLASH
 
 # --- DTB: exactamente las cuatro tuplas de /soc_compatible --------------------
 say "DTB: comprobando /soc_compatible de $(basename "$DTB")"
@@ -211,6 +224,7 @@ done
   head -1 "$KOUT/toolchain.txt" 2>/dev/null || true
   echo "vendor_cmdline: $VENDOR_CMDLINE"
   echo "avbtool: $(avbtool version)"
+  echo "avb_values: UNVERIFIED against stallion stock (NOT FOR FLASH)"
   echo "images: ${images[*]}"
 } > "$OUT/BUILDINFO"
 (cd "$OUT" && sha256sum ./*.img > SHA256SUMS)
