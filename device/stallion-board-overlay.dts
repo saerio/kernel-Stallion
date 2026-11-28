@@ -1,0 +1,26 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Pixel 10a (stallion MP): empty overlay so that ABL finds a dtbo entry with
+ * this board's board_id/board_rev. It changes nothing in the base DTB.
+ *
+ * Derived from komodo-postmarketos device/komodo-board-overlay.dts
+ * (GPL-2.0-only, itself derived from Omamobile's empty Pixel 9a overlay by
+ * Derek Ross and Omamobile contributors), with stallion's values:
+ * board_id 0x61306, board_rev 0x10000, from Google's zumapro-stallion-mp.dts
+ * (android_kernel_google_gs-6.1_devices). Used by scripts/mkimages.sh.
+ * ABL matching against the unit's actual board-id is UNVERIFIED until read
+ * from hardware.
+ */
+/dts-v1/;
+/plugin/;
+
+/ {
+	board_id = <0x61306>;
+	board_rev = <0x10000>;
+
+	fragment@0 {
+		target-path = "/";
+		__overlay__ {
+		};
+	};
+};
