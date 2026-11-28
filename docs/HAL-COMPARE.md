@@ -62,24 +62,26 @@ retained payloads.
   Touch modules match the known chip split (stallion FocalTech, tegu
   Synaptics), which cross-validates the device labeling of both extractions.
 
-## Layer 2 — charging: CONFLICTING evidence, qualified conclusion
+## Layer 2 — charging: RESOLVED via vendor_kernel_boot
 
-| Evidence | stallion | tegu |
-| --- | --- | --- |
-| Retail DT include chain (mp → common → charging) | `zumapro-charge-pump-hl7132.dtsi`, node `hl7132@5e`, bus `status="okay"`, no disable override | `zumapro-buck-charge-rt9471.dtsi`, rt9471 `status="okay"` |
-| Shipped vendor_dlkm modules.load | `rt9471_charger.ko`, `ln8282_regulator.ko` (+ max77729/77779) | `hl7132.ko` (+ max77729/77779) |
-| Other-device string in tree | zero rt9471/ln8282 mentions | zero hl7132 mentions |
+The apparent DT-vs-modules contradiction came from reading only
+vendor_dlkm's modules.load. Stock loads charger drivers from TWO boot
+partitions; reading both (LineageOS `-kernels` metadata, agreeing with our
+own dlkm extraction) resolves it without inference:
 
-The two layers disagree on BOTH devices. Reading that reconciles them
-(INFERENCE, marked): each device's main charge-path driver is built into its
-kernel image (not a dlkm module), and the dlkm carries the other path as
-shipped-but-unprobed weight. Under that reading: **stallion = HL7132 charge
-pump (DT-enabled), tegu = RT9471 buck charger (DT-enabled)**. Not verified:
-the retail dtb (dtbo.img mp entry) and built-in module list would settle it;
-that needs the boot images or the device. Regardless of which reading wins:
-the port DT keeps the charger node DISABLED until stallion's own battery
-profiles and charge path are grounded end-to-end. Never enable with copied
-tegu profiles.
+- stallion `vendor_kernel_boot.modules.load` (early): **hl7132.ko** —
+  matches its DT (mp chain → `zumapro-charge-pump-hl7132.dtsi`, enabled).
+- stallion `vendor_dlkm.modules.load` (later): rt9471_charger.ko,
+  ln8282_regulator.ko — auxiliary paths, no DT nodes.
+- tegu `vendor_kernel_boot.modules.load` (early): **rt9471_charger.ko** —
+  matches its DT (`zumapro-buck-charge-rt9471.dtsi`, status okay).
+- tegu `vendor_dlkm.modules.load` (later): hl7132.ko — auxiliary, no DT node.
+
+Final: **stallion primary charge path = HL7132 charge pump; tegu = RT9471
+buck charger**. The earlier "built-in driver" hypothesis is discarded. The
+port DT keeps the charger node DISABLED until stallion's own battery
+profiles and HL7132 path are grounded end-to-end. Never enable with copied
+tegu profiles. See docs/BOOT-LAYOUT.md for the full layout comparison.
 
 ## Layer 3 — modem: s5300 (tegu) vs s5400 (stallion)
 
