@@ -77,8 +77,10 @@ own dlkm extraction) resolves it without inference:
   matches its DT (`zumapro-buck-charge-rt9471.dtsi`, status okay).
 - tegu `vendor_dlkm.modules.load` (later): hl7132.ko — auxiliary, no DT node.
 
-Final: **stallion primary charge path = HL7132 charge pump; tegu = RT9471
-buck charger**. The earlier "built-in driver" hypothesis is discarded. The
+Final: **configured charge path per DT + early module load: stallion =
+HL7132 charge pump, tegu = RT9471 buck charger** (early load matching the
+DT supports the configured path; it does not prove primary-vs-aux hardware
+operation). The earlier "built-in driver" hypothesis is discarded. The
 port DT keeps the charger node DISABLED until stallion's own battery
 profiles and HL7132 path are grounded end-to-end. Never enable with copied
 tegu profiles. See docs/BOOT-LAYOUT.md for the full layout comparison.

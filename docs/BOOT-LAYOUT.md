@@ -60,18 +60,60 @@ Stock loads charger modules from TWO partitions; the `-kernels` metadata repos
 
 This agrees with the retail DT include chains (stallion mp → hl7132 enabled;
 tegu mp → rt9471 enabled). The "built-in driver" inference is discarded.
-Final: **stallion primary charge path = HL7132 charge pump (early-loaded,
-DT-enabled); tegu = RT9471 buck charger**. The port DT still keeps charging
+Final: **configured charge path per DT + early module load: stallion =
+HL7132 charge pump, tegu = RT9471 buck charger**. Early load matching the
+DT supports this as the configured path; it does not by itself prove
+primary-vs-aux hardware operation. The port DT still keeps charging
 DISABLED until stallion's battery profiles + HL7132 path are grounded.
 
 Caveat on provenance: the `-kernels` module lists are LineageOS-published
 extractions from stock, not Google-published files; they agree with our own
 vendor_dlkm extraction from the verified factory images for the dlkm half.
 
+## DT and dtbo selection (how an image matches the board)
+
+From the komodo port's mkimages.sh + overlay (same zumapro platform, layout
+adapted from Omamobile's bin/omamobile boot packing):
+
+- vendor_kernel_boot packs exactly ONE DTB (dtb.img = the device's own
+  zumapro-<board>.dtb; komodo: exynos/google/zumapro-komodo.dtb). No
+  multi-DTB table; ABL does not choose among kernel DTBs in the image.
+- ABL applies a dtbo entry matching the unit's board_id/board_rev. Per the
+  omamobile/komodo bring-up, a matching entry is REQUIRED for boot; both
+  ship an otherwise-empty overlay carrying only id/rev (their claim;
+  ABL is proprietary, we have not verified the no-match behavior).
+- board_id/board_rev, MP stage, from Google's own kernel dts
+  (android_kernel_google_gs-6.1_devices, lineage-24.0):
+  stallion mp 0x61306/0x010000 (zumapro-stallion-mp.dts),
+  tegu mp 0x60b06/0x010000 (zumapro-tegu-mp.dts),
+  komodo mp 0x60806/0x10000 (per komodo's overlay, from
+  zumapro-komodo-mp.dts). All distinct.
+
+Implication for the "unchanged 9a/komodo build boots" hypothesis: the
+existing images carry their own board ids; stallion's 0x61306/0x010000 is
+in none of them. If the required-match claim holds, an unchanged image does
+NOT boot on stallion: minimum change is rebuilding dtbo.img with the
+stallion id (empty overlay, a 4-byte id swap) and repacking
+vendor_kernel_boot with zumapro-stallion.dtb (already in our tree,
+compiled clean). Everything else is board-agnostic: header v4, same
+declared partition sizes, pagesize 0x800, bring-up vendor_cmdline, and the
+milestone-1 root is a RAM-resident Alpine minirootfs INSIDE the initramfs
+(ram-rescue), so no rootfs partition/device identification is needed at
+first boot; a later pmOS rootfs is found by GPT label, also
+device-agnostic.
+
+AVB note: komodo signs all five images with the AOSP testkey and pins
+rollback index/os props to stock build CP4A.261105.040.A1 values, with an
+explicit rule to never use a rollback index higher than the stock images
+actually installed. Stallion's unit rollback index is unverified (vbmeta
+images not retained), and unlock remains a prerequisite.
+
 ## Not established (needs device or retained boot images)
 
 - Actual GPT / partition start+size on a retail unit; factory metadata is
   build-declared, not unit-read.
 - Bootloader unlockability, active slot, anti-rollback indexes.
+- ABL behavior when no dtbo entry matches the unit (fail vs boot without
+  overlay); claimed-required by omamobile/komodo, not verified by us.
 - Boot-image header fields of the actual stock boot.img/vendor_boot.img
   (header v4 is build-declared; images not retained).
