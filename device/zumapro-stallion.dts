@@ -591,9 +591,19 @@
 		power-supplies = <&charger>;
 	};
 
+	/*
+	 * STALLION-TODO: charging stays off until stallion's own charge
+	 * profiles (stock: zuma-stallion-battery.dtsi, different cv/temp/CC
+	 * tables and 5000 mAh) are reviewed and the HL7132 charge pump
+	 * (stallion-only in the board diff, stock:
+	 * zumapro-charge-pump-hl7132.dtsi) has a driver story. The fuel
+	 * gauge above is read-only and safe to keep. The TCPC's sink is
+	 * limited to 5 V / 3 A as on tegu.
+	 */
 	charger: charger@69 {
 		compatible = "maxim,max77779-charger";
 		reg = <0x69>;
+		status = "disabled";
 	};
 };
 

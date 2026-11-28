@@ -1,13 +1,20 @@
-From 987312fcf5da41637346c2997740bcb011dfd21d Mon Sep 17 00:00:00 2001
-From: instinct <instinct@local>
-Date: Sat, 28 Nov 2026 22:13:24 +0100
+From 35a71c05b427bfbc059594741979ab3b114b6e19 Mon Sep 17 00:00:00 2001
+From: "Q (Instinct)" <qqx@mail.instinct.com>
+Date: Sat, 28 Nov 2026 22:17:06 +0100
 Subject: [PATCH] arm64: dts: exynos: google: add zumapro-stallion (Pixel 10a)
  first-light board file
 
+Adapted from zumapro-tegu (same zumapro SoC): FocalTech touch in place of
+the Synaptics S3908, Exynos 5400 modem node kept disabled (no s5400
+support in-tree), charger disabled pending stallion charge profiles and an
+HL7132 charge-pump path, panel tg4c as initial guess (stock maps
+staea/tg4b/tg4c). Unverified on hardware; see STALLION-TODO markers.
+
+By Instinct
 ---
  arch/arm64/boot/dts/exynos/google/Makefile    |    1 +
- .../dts/exynos/google/zumapro-stallion.dts    | 1048 +++++++++++++++++
- 2 files changed, 1049 insertions(+)
+ .../dts/exynos/google/zumapro-stallion.dts    | 1058 +++++++++++++++++
+ 2 files changed, 1059 insertions(+)
  create mode 100644 arch/arm64/boot/dts/exynos/google/zumapro-stallion.dts
 
 diff --git a/arch/arm64/boot/dts/exynos/google/Makefile b/arch/arm64/boot/dts/exynos/google/Makefile
@@ -22,10 +29,10 @@ index 3f8e377..31bb744 100644
  DTC_FLAGS_zumapro-tegu += -@
 diff --git a/arch/arm64/boot/dts/exynos/google/zumapro-stallion.dts b/arch/arm64/boot/dts/exynos/google/zumapro-stallion.dts
 new file mode 100644
-index 0000000..2b55d1e
+index 0000000..f694574
 --- /dev/null
 +++ b/arch/arm64/boot/dts/exynos/google/zumapro-stallion.dts
-@@ -0,0 +1,1048 @@
+@@ -0,0 +1,1058 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * Google Pixel 10a (stallion): first-light board file.
@@ -619,9 +626,19 @@ index 0000000..2b55d1e
 +		power-supplies = <&charger>;
 +	};
 +
++	/*
++	 * STALLION-TODO: charging stays off until stallion's own charge
++	 * profiles (stock: zuma-stallion-battery.dtsi, different cv/temp/CC
++	 * tables and 5000 mAh) are reviewed and the HL7132 charge pump
++	 * (stallion-only in the board diff, stock:
++	 * zumapro-charge-pump-hl7132.dtsi) has a driver story. The fuel
++	 * gauge above is read-only and safe to keep. The TCPC's sink is
++	 * limited to 5 V / 3 A as on tegu.
++	 */
 +	charger: charger@69 {
 +		compatible = "maxim,max77779-charger";
 +		reg = <0x69>;
++		status = "disabled";
 +	};
 +};
 +
