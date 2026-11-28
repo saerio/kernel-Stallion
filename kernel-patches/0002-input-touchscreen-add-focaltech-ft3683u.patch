@@ -1,3 +1,43 @@
+diff --git a/arch/arm64/boot/dts/exynos/google/zumapro-stallion.dts b/arch/arm64/boot/dts/exynos/google/zumapro-stallion.dts
+index f694574cd..378075531 100644
+--- a/arch/arm64/boot/dts/exynos/google/zumapro-stallion.dts
++++ b/arch/arm64/boot/dts/exynos/google/zumapro-stallion.dts
+@@ -887,15 +887,19 @@ &spi20 {
+ 	status = "okay";
+ 
+ 	/*
+-	 * Stallion's touch controller is FocalTech, not tegu's Synaptics
+-	 * S3908 (stock: zuma-stallion-common-touch.dtsi, "focaltech,ts";
+-	 * same spi_20 bus, same gpn0-0 interrupt, gpp1-1 reset, VLDO25M/VLDO4M
+-	 * supplies). ft3658 is the Pixel family's FocalTech part that
+-	 * focaltech_ft3658.c already drives (Pixel 7); STALLION-TODO: confirm
+-	 * the chip on the unit. Stock clocks it at 20 MHz.
++	 * Stallion's touch controller is FocalTech FT3683U, not tegu's
++	 * Synaptics S3908 (stock: zuma-stallion-common-touch.dtsi,
++	 * "focaltech,ts"; same spi_20 bus, same gpn0-0 interrupt, gpp1-1
++	 * reset, VLDO25M/VLDO4M supplies). focaltech_ft3683u.c is adapted
++	 * from this tree's FT3658 driver against Google's downstream
++	 * ft3683u driver (touch/focaltech/ft3683u): same SPI framing,
++	 * chip id 0x90, plus the TOUCH_PROTOCOL_v2 report format.
++	 * Size from stock's focaltech,display-coords 10800x24240 (10x).
++	 * STALLION-TODO: confirm chip + firmware variant on the unit.
++	 * Stock clocks it at 20 MHz.
+ 	 */
+ 	touchscreen@0 {
+-		compatible = "focaltech,ft3658";
++		compatible = "focaltech,ft3683u";
+ 		reg = <0>;
+ 		interrupt-parent = <&gpn0>;
+ 		interrupts = <0 IRQ_TYPE_LEVEL_LOW>;
+@@ -903,6 +907,8 @@ touchscreen@0 {
+ 		vdd-supply = <&touch_vdd>;
+ 		avdd-supply = <&touch_avdd>;
+ 		spi-max-frequency = <20000000>;
++		touchscreen-size-x = <1080>;
++		touchscreen-size-y = <2424>;
+ 	};
+ };
+ 
 diff --git a/drivers/input/touchscreen/Kconfig b/drivers/input/touchscreen/Kconfig
 index 87f635e73..c9b45c108 100644
 --- a/drivers/input/touchscreen/Kconfig
@@ -37,10 +77,10 @@ index 6da5860c6..f1ac01228 100644
  obj-$(CONFIG_TOUCHSCREEN_TOUCHIT213)	+= touchit213.o
 diff --git a/drivers/input/touchscreen/focaltech_ft3683u.c b/drivers/input/touchscreen/focaltech_ft3683u.c
 new file mode 100644
-index 000000000..303e976e0
+index 000000000..5bf0610e3
 --- /dev/null
 +++ b/drivers/input/touchscreen/focaltech_ft3683u.c
-@@ -0,0 +1,428 @@
+@@ -0,0 +1,516 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * FocalTech FT3683U touchscreen driver (SPI)
@@ -158,6 +198,8 @@ index 000000000..303e976e0
 +	struct regulator *avdd;
 +	struct touchscreen_properties prop;
 +	u8 report[FT3683U_REPORT_LEN];
++	unsigned long touchs;
++	u32 last_timestamp;
 +	/* SPI buffers, DMA-safe: each on its own DMA alignment boundary */
 +	u8 tx[FT3683U_BUF_LEN] __aligned(ARCH_DMA_MINALIGN);
 +	u8 rx[FT3683U_BUF_LEN] __aligned(ARCH_DMA_MINALIGN);
@@ -259,86 +301,143 @@ index 000000000..303e976e0
 +	return ret ?: -ENODEV;
 +}
 +
-+/* TOUCH_DEFAULT frame: every point slot present (focaltech_core.h layout) */
-+static void ft3683u_report_default(struct ft3683u *ts)
-+{
-+	const u8 *p;
-+	unsigned int count, i;
++/*
++ * Event parsed from a touch frame. Like the stock driver, a frame is
++ * parsed and validated completely before anything is reported, so a
++ * corrupt point late in the frame discards the whole frame instead of
++ * leaking a partial report.
++ */
++struct ft3683u_event {
++	u8 id;
++	u8 flag;
++	u16 x;
++	u16 y;
++	u8 area;
++};
 +
-+	count = ts->report[1] & 0x0f;
-+	if (count > FT3683U_MAX_TOUCHES)
-+		return;
++/*
++ * TOUCH_DEFAULT frame: a 6-byte record per slot, terminated by the first
++ * record whose touch id is >= the slot count (focaltech_core.h parse).
++ * The header count is only used for the corrupt-frame check: a DOWN while
++ * it is zero means the frame is invalid.
++ */
++static int ft3683u_parse_default(struct ft3683u *ts, struct ft3683u_event *ev)
++{
++	unsigned int count = ts->report[1] & 0x0f;
++	unsigned int i, n = 0;
++	const u8 *p;
 +
 +	for (i = 0; i < FT3683U_MAX_TOUCHES; i++) {
-+		unsigned int event, id, x, y;
-+
 +		p = &ts->report[FT3683U_DEFAULT_BASE + i * FT3683U_DEFAULT_POINT_LEN];
-+		id = p[2] >> 4;
-+		if (id >= FT3683U_MAX_TOUCHES)
++		ev[n].id = p[2] >> 4;
++		if (ev[n].id >= FT3683U_MAX_TOUCHES)
 +			break;
-+
-+		event = p[0] >> 6;
-+		x = ((p[0] & 0x0f) << 8) | p[1];
-+		y = ((p[2] & 0x0f) << 8) | p[3];
-+
-+		input_mt_slot(ts->input, id);
-+		if (event == FT3683U_EVENT_DOWN || event == FT3683U_EVENT_CONTACT) {
-+			input_mt_report_slot_state(ts->input, MT_TOOL_FINGER, true);
-+			touchscreen_report_pos(ts->input, &ts->prop, x, y, true);
-+			input_report_abs(ts->input, ABS_MT_TOUCH_MAJOR, p[5] >> 1);
-+		} else {
-+			input_mt_report_slot_inactive(ts->input);
-+		}
++		ev[n].flag = p[0] >> 6;
++		ev[n].x = ((p[0] & 0x0f) << 8) | p[1];
++		ev[n].y = ((p[2] & 0x0f) << 8) | p[3];
++		ev[n].area = p[5] >> 1;
++		if (ev[n].flag == FT3683U_EVENT_DOWN && !count)
++			return -EIO;
++		n++;
 +	}
++
++	return n;
 +}
 +
 +/*
 + * TOUCH_PROTOCOL_v2 frame: only points with an event are present, each
-+ * with its own down/contact/up flag. Slots absent from the frame keep
-+ * their previous state.
++ * with its own down/contact/up flag. Coordinates are 20-bit pixel*16.
 + */
-+static int ft3683u_report_v2(struct ft3683u *ts)
++static int ft3683u_parse_v2(struct ft3683u *ts, struct ft3683u_event *ev)
 +{
++	unsigned int count = ts->report[1] & 0x0f;
++	unsigned int i;
 +	const u8 *p;
-+	unsigned int count, i;
 +
-+	count = ts->report[1] & 0x0f;
 +	if (!count || count > FT3683U_MAX_TOUCHES)
 +		return -EINVAL;
 +
-+
 +	for (i = 0; i < count; i++) {
-+		unsigned int event, id, x, y;
-+
 +		p = &ts->report[FT3683U_V2_BASE + i * FT3683U_V2_POINT_LEN];
-+		id = p[2] >> 4;
-+		if (id >= FT3683U_MAX_TOUCHES)
++		ev[i].id = p[2] >> 4;
++		if (ev[i].id >= FT3683U_MAX_TOUCHES)
 +			return -EINVAL;
++		ev[i].flag = p[0] >> 6;
++		ev[i].x = DIV_ROUND_CLOSEST(((p[0] & 0x0f) << 12) | (p[1] << 4) |
++					    (p[4] >> 4), FT3683U_V2_COORD_SCALE);
++		ev[i].y = DIV_ROUND_CLOSEST(((p[2] & 0x0f) << 12) | (p[3] << 4) |
++					    (p[4] & 0x0f), FT3683U_V2_COORD_SCALE);
++		ev[i].area = p[5] >> 1;
++	}
 +
-+		event = p[0] >> 6;
-+		/* raw is pixel * 16 in each axis */
-+		x = DIV_ROUND_CLOSEST(((p[0] & 0x0f) << 12) | (p[1] << 4) |
-+				      (p[4] >> 4), FT3683U_V2_COORD_SCALE);
-+		y = DIV_ROUND_CLOSEST(((p[2] & 0x0f) << 12) | (p[3] << 4) |
-+				      (p[4] & 0x0f), FT3683U_V2_COORD_SCALE);
++	return count;
++}
 +
-+		input_mt_slot(ts->input, id);
-+		if (event == FT3683U_EVENT_DOWN || event == FT3683U_EVENT_CONTACT) {
++/*
++ * Report one parsed frame, matching the stock fts_input_report_b flow:
++ * each event updates its slot (a reserved flag value is treated as up),
++ * slots that were down but are absent from this frame are released, and
++ * BTN_TOUCH follows whether any contact remains.
++ */
++static void ft3683u_report_events(struct ft3683u *ts,
++				  const struct ft3683u_event *ev,
++				  unsigned int n)
++{
++	unsigned long touchs = 0;
++	bool reported = false;
++	unsigned int i;
++
++	for (i = 0; i < n; i++) {
++		input_mt_slot(ts->input, ev[i].id);
++		if (ev[i].flag == FT3683U_EVENT_DOWN ||
++		    ev[i].flag == FT3683U_EVENT_CONTACT) {
 +			input_mt_report_slot_state(ts->input, MT_TOOL_FINGER, true);
-+			touchscreen_report_pos(ts->input, &ts->prop, x, y, true);
-+			input_report_abs(ts->input, ABS_MT_TOUCH_MAJOR, p[5] >> 1);
-+		} else if (event == FT3683U_EVENT_UP) {
++			touchscreen_report_pos(ts->input, &ts->prop,
++					       ev[i].x, ev[i].y, true);
++			input_report_abs(ts->input, ABS_MT_TOUCH_MAJOR, ev[i].area);
++			touchs |= BIT(ev[i].id);
++		} else {
 +			input_mt_report_slot_inactive(ts->input);
++		}
++		reported = true;
++	}
++
++	/* release slots the firmware dropped from the frame */
++	for (i = 0; i < FT3683U_MAX_TOUCHES; i++) {
++		if ((ts->touchs & ~touchs) & BIT(i)) {
++			input_mt_slot(ts->input, i);
++			input_mt_report_slot_inactive(ts->input);
++			reported = true;
 +		}
 +	}
 +
-+	return 0;
++	if (reported)
++		input_report_key(ts->input, BTN_TOUCH, touchs ? 1 : 0);
++	ts->touchs = touchs;
++
++	input_mt_sync_frame(ts->input);
++	input_sync(ts->input);
++}
++
++static void ft3683u_release_all(struct ft3683u *ts)
++{
++	int i;
++
++	for (i = 0; i < FT3683U_MAX_TOUCHES; i++) {
++		input_mt_slot(ts->input, i);
++		input_mt_report_slot_inactive(ts->input);
++	}
++	ts->touchs = 0;
++	input_report_key(ts->input, BTN_TOUCH, 0);
++	input_mt_sync_frame(ts->input);
++	input_sync(ts->input);
 +}
 +
 +static irqreturn_t ft3683u_irq(int irq, void *dev_id)
 +{
 +	struct ft3683u *ts = dev_id;
-+	unsigned int etype;
++	struct ft3683u_event ev[FT3683U_MAX_TOUCHES];
++	unsigned int etype, i;
 +	int ret;
 +
 +	ret = ft3683u_read(ts, FT3683U_REG_TOUCH_DATA, ts->report,
@@ -348,15 +447,39 @@ index 000000000..303e976e0
 +		return IRQ_HANDLED;
 +	}
 +
++	/*
++	 * Stock: an all-0xff frame means the controller reset and recovered;
++	 * every contact is gone (fts_read_parse_touchdata, incell branch).
++	 */
++	for (i = 1; i <= 5; i++)
++		if (ts->report[i] != 0xff)
++			break;
++	if (i > 5) {
++		dev_info_ratelimited(&ts->spi->dev,
++				     "recovery frame, releasing all contacts\n");
++		ft3683u_release_all(ts);
++		return IRQ_HANDLED;
++	}
++
++	/*
++	 * Stock drops a frame whose firmware timestamp (report bytes 84-87,
++	 * big-endian) matches the previous one; a duplicate means the IRQ
++	 * fired without new data (GOOGLE_REPORT_TIMESTAMP_MODE).
++	 */
++	if (get_unaligned_be32(&ts->report[84]) == ts->last_timestamp) {
++		dev_dbg_ratelimited(&ts->spi->dev, "duplicate frame dropped\n");
++		return IRQ_HANDLED;
++	}
++	ts->last_timestamp = get_unaligned_be32(&ts->report[84]);
++
 +	/* data byte 1: high nibble frame type, low nibble point/event count */
 +	etype = ts->report[1] >> 4;
 +	switch (etype) {
 +	case FT3683U_ETYPE_DEFAULT:
-+		ft3683u_report_default(ts);
++		ret = ft3683u_parse_default(ts, ev);
 +		break;
 +	case FT3683U_ETYPE_V2:
-+		if (ft3683u_report_v2(ts))
-+			return IRQ_HANDLED;
++		ret = ft3683u_parse_v2(ts, ev);
 +		break;
 +	default:
 +		/* extra msg, pen, gesture, fw init, ignore: not touch frames */
@@ -364,9 +487,13 @@ index 000000000..303e976e0
 +				    etype);
 +		return IRQ_HANDLED;
 +	}
++	if (ret < 0) {
++		dev_dbg_ratelimited(&ts->spi->dev, "invalid frame dropped: %d\n",
++				    ret);
++		return IRQ_HANDLED;
++	}
 +
-+	input_mt_sync_frame(ts->input);
-+	input_sync(ts->input);
++	ft3683u_report_events(ts, ev, ret);
 +	return IRQ_HANDLED;
 +}
 +
@@ -424,6 +551,7 @@ index 000000000..303e976e0
 +	ts->input->name = "FocalTech FT3683U";
 +	ts->input->id.bustype = BUS_SPI;
 +
++	input_set_capability(ts->input, EV_KEY, BTN_TOUCH);
 +	input_set_capability(ts->input, EV_ABS, ABS_MT_POSITION_X);
 +	input_set_capability(ts->input, EV_ABS, ABS_MT_POSITION_Y);
 +	input_set_abs_params(ts->input, ABS_MT_TOUCH_MAJOR, 0, 127, 0, 0);
