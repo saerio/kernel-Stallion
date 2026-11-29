@@ -1,0 +1,48 @@
+From 13c4842b101a4dc504a0cd5ca6daa1db09802ba4 Mon Sep 17 00:00:00 2001
+From: "Q (Instinct)" <qqx@mail.instinct.com>
+Date: Sun, 29 Nov 2026 08:55:05 +0000
+Subject: [PATCH 7/7] power: supply: hl7132: don't clobber the flag-clear read's
+ return code
+
+hl7132_hw_init() passed &ret as the value buffer when reading INT to
+clear the interrupt flags: the register value overwrote the return
+code, so a real I2C failure on that read was lost. Read the flags into
+a separate variable.
+
+Found while building the hl7132 differential harness
+(kernel-patches/hl7132-diff); harness re-run after the fix, all
+scenario groups still pass with identical traces.
+
+Also correct patch 0006's commit message: stock's set_input_current()
+leaves TWO 50mA steps of headroom above the request (request +
+PD_MSG_TA_CUR_STEP, then one more step), not one.
+
+By Instinct
+---
+ drivers/power/supply/hl7132_charger.c | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/power/supply/hl7132_charger.c b/drivers/power/supply/hl7132_charger.c
+index 4541f9d82..70f90d50a 100644
+--- a/drivers/power/supply/hl7132_charger.c
++++ b/drivers/power/supply/hl7132_charger.c
+@@ -193,6 +193,7 @@ static int hl7132_check_protection_defaults(struct hl7132_charger *chg)
+ /* The init sequence the stock driver runs per the HW integration guide. */
+ static int hl7132_hw_init(struct hl7132_charger *chg)
+ {
++	unsigned int flags;
+ 	int ret;
+ 
+ 	ret = hl7132_soft_reset(chg);
+@@ -235,7 +236,7 @@ static int hl7132_hw_init(struct hl7132_charger *chg)
+ 				 HL7132_TS_TEMP_M, 0);
+ 	if (ret < 0)
+ 		return ret;
+-	ret = regmap_read(chg->map, HL7132_REG_INT, &ret);
++	ret = regmap_read(chg->map, HL7132_REG_INT, &flags);
+ 	if (ret < 0)
+ 		return ret;
+ 
+-- 
+2.47.3
+

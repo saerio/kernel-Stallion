@@ -57,8 +57,9 @@ without root cannot read them.
    komodo-verified path on the same SoC).
 4. Touch (FocalTech driver bring-up), buttons.
 5. Wi-Fi + BT (firmware from the unit's factory image).
-6. Battery/charging; audio (Cirrus amps need protection firmware before
-   any real volume — komodo's warning applies).
+6. Battery/charging; audio (TI TAS2572 amps through the AoC card; the amps
+   run without their TI protection firmware, so a hard volume ceiling
+   applies — komodo's warning. Carryover recipe: docs/AUDIO-CARRYOVER.md).
 7. Modem (s5400 driver work — the largest unknown), cameras, fingerprint.
 
 ## 4. Decisions that belong to the owner (before any device work)
@@ -77,8 +78,10 @@ without root cannot read them.
 - `zumapro-stallion.dts` compiles only once the kernel is actually built
   (no dtc run yet); the A0/A1-IPOP selector entries are tegu's, FOPLP
   variants unverified.
-- s5400 modem, staea/tg4b panels, HL7132 charge pump: no mainline code
-  exists there yet, anywhere we found.
+- s5400 modem: no support anywhere in linux-omamobile (re-verified
+  2026-11-29: cpif binds only `samsung,s5300-modem`). The staea/tg4b panels
+  (patch 0003) and the HL7132 charge pump (patches 0004-0007) now have ported
+  drivers; panels/HL7132 remain disabled in the runnable DT.
 - The komodo slot-B tooling (bootctl, boot-success units, UFS read-only
   guard) is not yet carried over; it needs the stallion devinfo layout
   re-verified on the unit first.

@@ -146,3 +146,29 @@ Correction: the earlier claim that .shutdown clearing CHG_EN means the
 pump "can never be left running across a reboot" was wrong - crash or
 hard reset paths never run .shutdown. The driver comment now says so;
 the hardware protections are the backstop on those paths.
+
+## 2026-11-29: HL7132 differential harness + patch 0007
+
+`kernel-patches/hl7132-diff/` runs the ported driver side by side with eight
+verbatim-extracted stock functions against a POR-accurate mocked register
+file and diffs the operation traces. All seven scenario groups pass:
+init-sequence register ops identical (sleeps normalised: stock waits
+1000+20 ms, the port the HW-guide minimum 100+20 ms), charge enable/disable
+traces identical including stock's CTRL_0 read-back, charging-state reporting
+and VBAT ADC conversion equal, and the fault-IRQ dump matches stock
+`hl7132_check_state`'s INT..STATUS_C block.
+
+Qualifications: scenario-trace equality against mocks is not wire-identical
+charging on hardware and not a safety proof. Documented deltas: stock's
+runtime iin path leaves TWO 50 mA steps of headroom (the port clamps exactly,
+the conservative side); stock reads six extra ADC channels on faults (the
+port reports the fault registers and notifies userspace instead); on a
+device-ID mismatch stock's `hl7132_hw_init` returns success on that specific
+path (it reuses `ret` from a prior successful read), while the port fails
+probe with -ENODEV.
+
+Patch 0007 fixes the bug the harness review caught: the INT flag-clear read
+clobbered the return code.
+
+Correction: patch 0006's commit message said stock adds "one extra step" of
+iin headroom; the harness-verified delta is two steps.
