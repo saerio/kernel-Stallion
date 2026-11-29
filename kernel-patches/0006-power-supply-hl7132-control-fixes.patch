@@ -1,0 +1,59 @@
+From 1786714aeaad4e3c4103afceb3bc6c17d096b707 Mon Sep 17 00:00:00 2001
+From: "Q (Instinct)" <qqx@mail.instinct.com>
+Date: Sun, 29 Nov 2026 08:36:02 +0000
+Subject: [PATCH] power: supply: hl7132: match stock IBAT OCP effect and
+ set_charging trace
+
+Differential review of the port against stock hl7132_charger.c caught
+one real behavioral delta and one trace delta:
+- The 4.2.3 IBAT OCP step set the disable bit, but stock passes value
+  1 with the BIT(7) mask, which regmap resolves to clearing the bit:
+  production behavior is IBAT OCP ENABLED. Replicate the exact stock
+  call and its register effect, not its comment.
+- Stock hl7132_set_charging reads back CTRL_0 after the CHG_EN write;
+  mirror it so the control traces match.
+Also documented: the soft-reset wait stays at the HW integration
+guide's 100ms where stock's pdata default is 1000ms (not
+register-visible), and stock's set_input_current rounds the limit up
+one extra step for PPS headroom where the port clamps exactly
+(deliberate, conservative).
+
+By Instinct
+---
+ drivers/power/supply/hl7132_charger.c | 12 ++++++++++--
+ 1 file changed, 10 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/power/supply/hl7132_charger.c b/drivers/power/supply/hl7132_charger.c
+index 9b116ac4c..4541f9d82 100644
+--- a/drivers/power/supply/hl7132_charger.c
++++ b/drivers/power/supply/hl7132_charger.c
+@@ -214,9 +214,14 @@ static int hl7132_hw_init(struct hl7132_charger *chg)
+ 	if (ret < 0)
+ 		return ret;
+ 
+-	/* 4.2.3: IBAT OCP disabled, as stock */
++	/*
++	 * 4.2.3: stock passes value 1 with the BIT(7) mask here, which
++	 * regmap resolves to clearing HL7132_IBAT_OCP_DIS - the shipped
++	 * production behavior is IBAT OCP ENABLED. Replicate the exact
++	 * stock call (and its register effect), not its "disable" comment.
++	 */
+ 	ret = regmap_update_bits(chg->map, HL7132_REG_IBAT_REG,
+-				 HL7132_IBAT_OCP_DIS, HL7132_IBAT_OCP_DIS);
++				 HL7132_IBAT_OCP_DIS, 1);
+ 	if (ret < 0)
+ 		return ret;
+ 
+@@ -359,6 +364,9 @@ static int hl7132_set_property(struct power_supply *psy,
+ 	mutex_lock(&chg->lock);
+ 	ret = regmap_update_bits(chg->map, HL7132_REG_CTRL_0,
+ 				 HL7132_CHG_EN, en);
++	if (!ret)
++		/* stock hl7132_set_charging reads back CTRL_0; keep the trace */
++		ret = regmap_read(chg->map, HL7132_REG_CTRL_0, &en);
+ 	mutex_unlock(&chg->lock);
+ 	return ret;
+ }
+-- 
+2.47.3
+
