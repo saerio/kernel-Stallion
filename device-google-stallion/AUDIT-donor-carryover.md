@@ -42,13 +42,27 @@ pmbootstrap master @ gitlab.nura.eco (cloned 2026-11-29).
   unverified. Exclude from first image.
 - omamobile-sensors: iio-sensor-proxy present; sensor drivers are
   exynos/zuma stock - PENDING driver-level check.
-- omamobile-fingerprint / libfprint: fingerprint explicitly out of scope
-  (no claims, no support).
-- WiFi/BT: BCM4383 (brcmfmac, verified in zumapro-stallion.dts).
-  linux-firmware-brcm exists in repos BUT the Pixel NVRAM/calibration and
-  CLM blob are proprietary per-unit factory-image content (the dts itself
-  carries this TODO). Strategy: mount/extract from the device vendor
-  partition at install time; NO blob redistribution in any public repo.
+- omamobile-fingerprint / libfprint: fingerprint is UNSUPPORTED and
+  UNVERIFIED on stallion - a known limitation of the current image, not a
+  user-approved exclusion. The donor's tegu fingerprint stack exists but
+  has not been assessed for stallion; no claims made either way.
+- WiFi/BT: BCM4383 hardware verified two ways: our port's
+  zumapro-stallion.dts (brcm,bcm4383-bt node) AND stock evidence:
+  stallion BUILD.bazel links //private/google-modules/wlan/bcm4383:bcmdhd4383.
+  NOTE the driver-path split: stock runs Broadcom's proprietary bcmdhd
+  (private google-modules tree, not in hal-compare); our port follows the
+  tegu donor's mainline brcmfmac path. Firmware files (.bin/.clm/NVRAM)
+  are proprietary and live in the device's vendor partition/factory image.
+  Provenance caveat: the "unit's factory image" note in our dts is OUR
+  port annotation derived from the tegu donor's documented practice, NOT
+  verified against stallion stock sources (no nvram references found in
+  hal-compare stallion dts). Board-level vs per-unit calibration content
+  is UNVERIFIED; treat the vendor partition as the only known source.
+  CONSTRAINT: extraction from the vendor partition must happen BEFORE any
+  operation that could modify or wipe it; the current flash plan touches
+  only boot-image slots, and this constraint is recorded here so install
+  sequencing preserves that source. Strategy: extract at install time;
+  NO blob redistribution in any public repo.
 - modemmanager, libqmi, libmbim, qrtr, rmtfs, pd-mapper,
   msm-firmware-loader: all present in repos, all Qualcomm-oriented; not
   applicable to stallion's exynos modem.
