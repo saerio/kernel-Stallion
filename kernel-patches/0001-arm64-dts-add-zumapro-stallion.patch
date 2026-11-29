@@ -1,8 +1,32 @@
 diff --git a/arch/arm64/boot/dts/exynos/google/zumapro-stallion.dts b/arch/arm64/boot/dts/exynos/google/zumapro-stallion.dts
-index f694574cd..378075531 100644
+index f694574cd..7d5cb2579 100644
 --- a/arch/arm64/boot/dts/exynos/google/zumapro-stallion.dts
 +++ b/arch/arm64/boot/dts/exynos/google/zumapro-stallion.dts
-@@ -887,15 +887,19 @@ &spi20 {
+@@ -389,16 +389,15 @@ &dsi0 {
+ 	status = "okay";
+ 
+ 	/*
+-	 * STALLION-TODO (panel lottery): stock's touch dtsi maps three panels
+-	 * for stallion: google_gs_staea, google_gs_tg4b and google_gs_tg4c
+-	 * (zuma-stallion-common-touch.dtsi, goog,panel_map). Only tg4c has a
+-	 * driver in this tree (panel-google-tg4c.c, as tegu uses). Read the
+-	 * unit's panel id from stock Android before flashing; if it is staea
+-	 * or tg4b, write a minimal driver first (pattern: the komodo port's
+-	 * panel-google-km4.c, patches 0008/0009 there).
++	 * Stock's display stack supports three panels on stallion - staea,
++	 * tg4b and tg4c (zuma-stallion-connector.dtsi) - and picks one by
++	 * the bootloader's cmdline panel_name (gs_drm_connector.c). The
++	 * panel-google-stallion driver binds only the named variant and,
++	 * with no name, no panel: an unidentified panel gets no commands.
++	 * See docs/PANEL-SELECT.md in the port repo.
+ 	 */
+ 	panel@0 {
+-		compatible = "google,tg4c";
++		compatible = "google,stallion-panel";
+ 		reg = <0>;
+ 	};
+ 
+@@ -887,15 +886,19 @@ &spi20 {
  	status = "okay";
  
  	/*
@@ -29,7 +53,7 @@ index f694574cd..378075531 100644
  		reg = <0>;
  		interrupt-parent = <&gpn0>;
  		interrupts = <0 IRQ_TYPE_LEVEL_LOW>;
-@@ -903,6 +907,8 @@ touchscreen@0 {
+@@ -903,6 +906,8 @@ touchscreen@0 {
  		vdd-supply = <&touch_vdd>;
  		avdd-supply = <&touch_avdd>;
  		spi-max-frequency = <20000000>;

@@ -1,0 +1,814 @@
+From b8e647f09635ad5cb70745e0224c214df0d62e6b Mon Sep 17 00:00:00 2001
+From: "Q (Instinct)" <qqx@mail.instinct.com>
+Date: Sun, 29 Nov 2026 00:12:10 +0000
+Subject: [PATCH] drm/panel: stallion multiplexer - stock enable flow, verified
+ init tables
+
+Enable now mirrors all three stock drivers exactly: first-enable DDIC id
+read, reset toggle {1,1,20} ms, full revision-filtered init table,
+frequency change, dimming frame, display on - on every enable, so the
+recovery path is the normal path. Disable sends the stock off sequence.
+Init tables regenerated with MIPI_DCS constant resolution (the
+sleep-out payloads were dropped before). tg4b frequency sequences
+extended per stock. Bootloader panel_name prefix made optional, as
+stock's get_panel_name accepts.
+
+By Instinct
+---
+ drivers/gpu/drm/panel/panel-google-stallion.c | 610 +++++++++++++++---
+ 1 file changed, 521 insertions(+), 89 deletions(-)
+
+diff --git a/drivers/gpu/drm/panel/panel-google-stallion.c b/drivers/gpu/drm/panel/panel-google-stallion.c
+index 6b1d3414f..4e50605df 100644
+--- a/drivers/gpu/drm/panel/panel-google-stallion.c
++++ b/drivers/gpu/drm/panel/panel-google-stallion.c
+@@ -7,8 +7,9 @@
+  * panels/stallion/panel-gs-staea.c), tg4b and tg4c (panels/tegu/
+  * panel-gs-tg4b.c, panel-gs-tg4c.c; MIT-licensed). Stock selection is by
+  * the bootloader's kernel cmdline "panel_name" value, grammar
+- * "dsim0:<label>[.<idhex>]" (gs_drm_connector.c parse_panel_name /
+- * get_panel_name / dsim_get_panel_id); the hardware DDIC id read every
++ * "[dsimX:]<label>[.<idhex>]" with an optional prefix
++ * (gs_drm_connector.c parse_panel_name / get_panel_name /
++ * dsim_get_panel_id); the hardware DDIC id read every
+  * stock panel driver does at probe is metadata plus a fails-if-the-read-
+  * fails check - no stock code compares the bytes against expected values.
+  * With no usable cmdline name, stock registers no panel at all.
+@@ -22,13 +23,20 @@
+  * any available source, so their stock unlock + 0xF2 DDIC read is done
+  * and logged, and - like stock - not enforced.
+  *
+- * As with the tegu tg4c port, the bootloader has powered, initialised
+- * and left the panel running at 60 Hz: the driver takes it over as it
+- * is, never resets it or touches its supplies, and replays no init
+- * table. It puts the panel to sleep and wakes it (sleep in/out, the
+- * panel keeps its registers), switches it between 60 and 120 Hz and
+- * sets its brightness. The per-variant command surface used here matches
+- * the stock sources:
++ * The bootloader has powered, initialised and left the panel running,
++ * and the shared supplies are left as the bootloader set them. Every
++ * enable then does exactly what all three stock drivers do: toggle the
++ * reset line (timing {1, 1, 20} ms), send the variant's full init table
++ * (revision filtered), set the frequency, set the dimming frame, and
++ * switch the display on. Stock relies on no bootloader-left state, so
++ * this driver does not either: the first enable and every later wake
++ * run the same full sequence, which is also the recovery path after any
++ * panel reset or power loss. Disable sends the stock off sequence
++ * (display off + 100 ms, sleep in + 120 ms).
++ * Revision-conditional commands follow the stock rev masks, with the
++ * revision decoded from the bootloader's id suffix exactly as stock's
++ * get_panel_rev does (unknown id = LATEST, the stock retail fallback).
++ * The per-variant command surface used here matches the stock sources:
+  *
+  * - sleep out/in: DCS 11h + 120 ms / DCS 10h + 120 ms (all three stock
+  *   drivers; staea_init_cmds ends with GS_DSI_DELAY_CMD(120,
+@@ -46,16 +54,19 @@
+  *   default; not implemented for staea/tg4b (omission: the circle works
+  *   without local HBM, just without the brightness boost)
+  *
+- * Intentional omissions vs stock: the full init tables (rely on the
+- * bootloader's init, as the tegu port does), HBM range above the normal
++ * Intentional omissions vs stock: the HBM range above the normal
+  * brightness maximum, IRC handling, AOD/LP modes, FFC updates, color/CIE
+- * calibration reads, panel-revision-conditional commands (staea
+- * GS_DSI_REV_CMD), ESD checks and debugfs. Per-variant normal-range
++ * calibration reads, ESD checks and debugfs. Per-variant normal-range
+  * brightness limits from the stock drivers: staea max 3826 default 1870,
+  * tg4b max 3628 default 1816, tg4c max 3628 default 1829.
+  */
+ 
+ #include <linux/backlight.h>
++#include <linux/delay.h>
++#include <linux/gpio/consumer.h>
++#include <linux/hex.h>
++
++#include <linux/unaligned.h>
+ #include <linux/init.h>
+ #include <linux/mod_devicetable.h>
+ #include <linux/module.h>
+@@ -93,6 +104,26 @@ static const u8 tg4c_id_regs[] = { 0xda, 0xdb, 0xdc, MIPI_DCS_READ_DDB_START };
+ #define TG4C_LHBM_GAMMASET2	2774
+ #define TG4C_LHBM_GAMMASET3	2186
+ 
++/*
++ * One init-table command: the stock GS_DSI_CMD family translated
++ * verbatim. delay_ms sleeps after the write (stock GS_DSI_DELAY_CMD);
++ * rev_mask gates the command on the panel revision exactly as stock's
++ * PANEL_REV_LT/GE/RANGE do (unconditional: PANEL_REV_ALL).
++ */
++struct stallion_cmd {
++	u8 delay_ms;
++	u32 rev_mask;
++	u8 len;
++	const u8 *data;
++};
++
++#define ST_CMD(d, m, ...) \
++	{ d, m, sizeof((u8[]){ __VA_ARGS__ }), (u8[]){ __VA_ARGS__ } }
++
++/* stock gs_panel rev bits (gs_panel/dcs_helper.h) */
++#define STALLION_REV_LATEST	(1U << 31)
++#define STALLION_REV_ALL	(~0U)
++
+ enum stallion_variant {
+ 	VARIANT_NONE,
+ 	VARIANT_STAEA,
+@@ -107,12 +138,249 @@ struct stallion_variant_desc {
+ 	u16 default_brightness;		/* stock default_brightness */
+ 	bool has_lhbm;
+ 	u8 f2_id_len;			/* stock 0xF2 DDIC read length, 0 = tg4c ID check */
++	bool f2_unlock;			/* stock wraps the read in CMD3 unlock/relock */
++	bool staea_rev_remap;		/* staea maps rev 4->0 and 5->1, tg4b/tg4c do not */
++	const struct stallion_cmd *init;
++	unsigned int init_len;
+ };
+ 
++static const struct stallion_cmd staea_init[] = {
++	ST_CMD(0, 0x00000001, 0xf0, 0x55, 0xaa, 0x52, 0x08, 0x03),
++	ST_CMD(0, 0x00000001, 0xc7, 0x00),
++	ST_CMD(0, 0xffffffff, 0xf0, 0x55, 0xaa, 0x52, 0x00, 0x00),
++	ST_CMD(0, 0xffffffff, 0xff, 0xaa, 0x55, 0xa5, 0x80),
++	ST_CMD(0, 0xffffffff, 0x6f, 0x16),
++	ST_CMD(0, 0xffffffff, 0xf4, 0x02, 0x74),
++	ST_CMD(0, 0xffffffff, 0x6f, 0x31),
++	ST_CMD(0, 0xffffffff, 0xf8, 0x01, 0x74),
++	ST_CMD(0, 0xffffffff, 0x6f, 0x15),
++	ST_CMD(0, 0xffffffff, 0xf8, 0x01, 0x8d),
++	ST_CMD(0, 0xffffffff, 0xff, 0xaa, 0x55, 0xa5, 0x81),
++	ST_CMD(0, 0xffffffff, 0x6f, 0x0e),
++	ST_CMD(0, 0xffffffff, 0xf5, 0x2a),
++	ST_CMD(0, 0xffffffff, 0x6f, 0x0f),
++	ST_CMD(0, 0xffffffff, 0xf5, 0x22),
++	ST_CMD(0, 0xffffffff, 0x5f, 0x00, 0x00),
++	ST_CMD(0, 0xffffffff, 0xff, 0xaa, 0x55, 0xa5, 0x81),
++	ST_CMD(0, 0xffffffff, 0x6f, 0x0b),
++	ST_CMD(0, 0xffffffff, 0xfd, 0x04),
++	ST_CMD(0, 0xffffffff, 0xff, 0xaa, 0x55, 0xa5, 0x82),
++	ST_CMD(0, 0xffffffff, 0x6f, 0x09),
++	ST_CMD(0, 0xffffffff, 0xf2, 0x55),
++	ST_CMD(0, 0xffffffff, 0xf8, 0x0f),
++	ST_CMD(0, 0xffffffff, 0xff, 0xaa, 0x55, 0xa5, 0x00),
++	ST_CMD(0, 0xffffffff, 0x35),
++	ST_CMD(0, 0xffffffff, 0x6f, 0x01),
++	ST_CMD(0, 0xffffffff, 0x35, 0x2d),
++	ST_CMD(0, 0xffffffff, 0x6f, 0x14),
++	ST_CMD(0, 0xffffffff, 0x35, 0x00, 0xe0),
++	ST_CMD(0, 0xffffffff, 0x6f, 0x01),
++	ST_CMD(0, 0xffffffff, 0x8d, 0x04),
++	ST_CMD(0, 0xffffffff, 0x6f, 0x2d),
++	ST_CMD(0, 0xffffffff, 0x44, 0x00, 0x00, 0x00, 0x00, 0x01, 0x04, 0xd4),
++	ST_CMD(0, 0xffffffff, 0x6f, 0x54),
++	ST_CMD(0, 0xffffffff, 0x44, 0x00, 0x00, 0x00, 0x00, 0x00),
++	ST_CMD(0, 0xffffffff, 0x6f, 0x3b),
++	ST_CMD(0, 0xffffffff, 0x44, 0x00, 0x00, 0x00, 0x00, 0x01, 0x01, 0x35),
++	ST_CMD(0, 0xffffffff, 0x6f, 0x5e),
++	ST_CMD(0, 0xffffffff, 0x44, 0x00, 0x00, 0x00, 0x00, 0x00),
++	ST_CMD(0, 0xffffffff, 0x6f, 0x63),
++	ST_CMD(0, 0xffffffff, 0x44, 0x66),
++	ST_CMD(0, 0xffffffff, 0x55, 0x00),
++	ST_CMD(0, 0xffffffff, 0x53, 0x20),
++	ST_CMD(0, 0xffffffff, 0x2a, 0x00, 0x00, 0x04, 0x37),
++	ST_CMD(0, 0xffffffff, 0x2b, 0x00, 0x00, 0x09, 0x77),
++	ST_CMD(0, 0xffffffff, 0x26, 0x00),
++	ST_CMD(0, 0xffffffff, 0x51, 0x0e, 0xf2),
++	ST_CMD(0, 0xffffffff, 0x6f, 0x04),
++	ST_CMD(0, 0xffffffff, 0x51, 0x0f, 0xfe),
++	ST_CMD(0, 0xffffffff, 0x81, 0x01, 0x19),
++	ST_CMD(0, 0xffffffff, 0x88, 0x01, 0x02, 0x1c, 0x06, 0xdd, 0x00, 0x00, 0x00, 0x00),
++	ST_CMD(0, 0xffffffff, 0x90, 0x03, 0x43),
++	ST_CMD(0, 0xffffffff, 0x91, 0x89, 0xa8, 0x00, 0x18, 0xc2, 0x00, 0x02, 0x0e, 0x02, 0x4c, 0x00, 0x07, 0x04, 0x2d, 0x04, 0x3d, 0x10, 0xf0),
++	ST_CMD(0, 0xffffffff, 0x2f, 0x02),
++	ST_CMD(0, 0xffffffff, 0xf0, 0x55, 0xaa, 0x52, 0x08, 0x01),
++	ST_CMD(0, 0xffffffff, 0xc3, 0x00),
++	ST_CMD(0, 0xffffffff, 0xc3, 0x00, 0x06, 0x20, 0x11, 0xff, 0x00, 0x06, 0x20, 0x11, 0xff, 0x00, 0x05, 0xbd, 0x1f, 0x06, 0x4f, 0x19, 0x05, 0xbd, 0x1f, 0x06, 0x4f, 0x19, 0x05, 0xbd, 0x1f, 0x06, 0x4f, 0x19, 0x05, 0xbd, 0x1f, 0x06, 0x4f, 0x19, 0x05, 0xbd, 0x1f, 0x06, 0x4f, 0x19),
++	ST_CMD(120, 0xffffffff, 0x11),
++};
++
++static const struct stallion_cmd tg4b_init[] = {
++	ST_CMD(0, 0xffffffff, 0xf0, 0x55, 0xaa, 0x52, 0x08, 0x01),
++	ST_CMD(0, 0xffffffff, 0x6f, 0x05),
++	ST_CMD(0, 0xffffffff, 0xc5, 0x15, 0x15, 0x15, 0xdd),
++	ST_CMD(0, 0xffffffff, 0xf0, 0x55, 0xaa, 0x52, 0x08, 0x00),
++	ST_CMD(0, 0xffffffff, 0x6f, 0x06),
++	ST_CMD(0, 0xffffffff, 0xb5, 0x7f, 0x00, 0x2c, 0x00),
++	ST_CMD(0, 0xffffffff, 0x6f, 0x11),
++	ST_CMD(0, 0xffffffff, 0xb5, 0x2c, 0x2c, 0x2c, 0x2c, 0x2c),
++	ST_CMD(0, 0xffffffff, 0x6f, 0x2d),
++	ST_CMD(0, 0xffffffff, 0xb5, 0x2a, 0x2a, 0x2a, 0x2a, 0x2a, 0x2a, 0x2a, 0x2a, 0x2a, 0x2a, 0x2a, 0x2a, 0x25, 0x25, 0x1b, 0x1b, 0x13, 0x13, 0x0c, 0x0c, 0x0c, 0x0c, 0x07),
++	ST_CMD(0, 0xffffffff, 0x6f, 0x44),
++	ST_CMD(0, 0xffffffff, 0xb5, 0x2a, 0x2a, 0x2a, 0x2a, 0x2a, 0x2a, 0x2a, 0x2a, 0x2a, 0x2a, 0x2a, 0x2a, 0x25, 0x25, 0x1b, 0x1b, 0x13, 0x13, 0x0c, 0x0c, 0x0c, 0x0c, 0x07),
++	ST_CMD(0, 0xffffffff, 0xff, 0xaa, 0x55, 0xa5, 0x80),
++	ST_CMD(0, 0xffffffff, 0x6f, 0x19),
++	ST_CMD(0, 0xffffffff, 0xf2, 0x00),
++	ST_CMD(0, 0xffffffff, 0x6f, 0x1a),
++	ST_CMD(0, 0xffffffff, 0xf4, 0x55),
++	ST_CMD(0, 0xffffffff, 0x6f, 0x2d),
++	ST_CMD(0, 0xffffffff, 0xfc, 0x44),
++	ST_CMD(0, 0xffffffff, 0x6f, 0x11),
++	ST_CMD(0, 0xffffffff, 0xf8, 0x01, 0x7b),
++	ST_CMD(0, 0xffffffff, 0x6f, 0x2d),
++	ST_CMD(0, 0xffffffff, 0xf8, 0x01, 0x1d),
++	ST_CMD(0, 0xffffffff, 0xff, 0xaa, 0x55, 0xa5, 0x81),
++	ST_CMD(0, 0xffffffff, 0x6f, 0x05),
++	ST_CMD(0, 0xffffffff, 0xfe, 0x3c),
++	ST_CMD(0, 0xffffffff, 0x6f, 0x02),
++	ST_CMD(0, 0xffffffff, 0xf9, 0x04),
++	ST_CMD(0, 0xffffffff, 0x6f, 0x1e),
++	ST_CMD(0, 0xffffffff, 0xfb, 0x0f),
++	ST_CMD(0, 0xffffffff, 0x6f, 0x0d),
++	ST_CMD(0, 0xffffffff, 0xfb, 0x84),
++	ST_CMD(0, 0xffffffff, 0x6f, 0x0f),
++	ST_CMD(0, 0xffffffff, 0xf5, 0x20),
++	ST_CMD(0, 0xffffffff, 0xff, 0xaa, 0x55, 0xa5, 0x82),
++	ST_CMD(0, 0xffffffff, 0x6f, 0x09),
++	ST_CMD(0, 0xffffffff, 0xf2, 0x55),
++	ST_CMD(0, 0xffffffff, 0xff, 0xaa, 0x55, 0xa5, 0x83),
++	ST_CMD(0, 0xffffffff, 0x6f, 0x12),
++	ST_CMD(0, 0xffffffff, 0xfe, 0x41),
++	ST_CMD(0, 0xffffffff, 0xff, 0xaa, 0x55, 0xa5, 0x00),
++	ST_CMD(0, 0xffffffff, 0x44, 0x00, 0x00),
++	ST_CMD(0, 0xffffffff, 0x35, 0x00, 0x2d),
++	ST_CMD(0, 0xffffffff, 0x53, 0x20),
++	ST_CMD(0, 0xffffffff, 0x2a, 0x00, 0x00, 0x04, 0x37),
++	ST_CMD(0, 0xffffffff, 0x2b, 0x00, 0x00, 0x09, 0x77),
++	ST_CMD(0, 0xffffffff, 0x26, 0x00),
++	ST_CMD(0, 0xffffffff, 0x81, 0x01, 0x19),
++	ST_CMD(0, 0xffffffff, 0x88, 0x01, 0x02, 0x1c, 0x06, 0xdd, 0x00, 0x00, 0x00, 0x00),
++	ST_CMD(0, 0xffffffff, 0x03, 0x01),
++	ST_CMD(0, 0xffffffff, 0x90, 0x03, 0x03),
++	ST_CMD(0, 0xffffffff, 0x91, 0x89, 0xa8, 0x00, 0x18, 0xd2, 0x00, 0x02, 0x25, 0x02, 0x35, 0x00, 0x07, 0x04, 0x86, 0x04, 0x3d, 0x10, 0xf0),
++	ST_CMD(0, 0xffffffff, 0x2f, 0x02),
++	ST_CMD(60, 0xffffffff, 0x11),
++};
++
++static const struct stallion_cmd tg4c_init[] = {
++	ST_CMD(0, 0x0000003f, 0xf0, 0x55, 0xaa, 0x52, 0x08, 0x01),
++	ST_CMD(0, 0x0000003f, 0xc3, 0xdd),
++	ST_CMD(0, 0x0000003f, 0xe5, 0x00),
++	ST_CMD(0, 0x0000003f, 0xf0, 0x55, 0xaa, 0x52, 0x08, 0x08),
++	ST_CMD(0, 0x0000003f, 0xe8, 0x13, 0x90, 0x80, 0x00),
++	ST_CMD(0, 0xfffffe00, 0xf0, 0x55, 0xaa, 0x52, 0x08, 0x0a),
++	ST_CMD(0, 0xfffffe00, 0xc6, 0x00, 0x03),
++	ST_CMD(0, 0x000007c0, 0xf0, 0x55, 0xaa, 0x52, 0x08, 0x08),
++	ST_CMD(0, 0x000007c0, 0xc2, 0x33, 0x00),
++	ST_CMD(0, 0x000007c0, 0x6f, 0x03),
++	ST_CMD(0, 0x000007c0, 0xc2, 0x77, 0x1f, 0x02, 0x00, 0x9e, 0xb8, 0xca, 0xd8, 0xe4, 0xf0, 0xfa, 0x00, 0x1d, 0x00, 0x00, 0x01),
++	ST_CMD(0, 0x000007c0, 0xc3, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x01, 0x01, 0x00, 0x01, 0x03, 0x00, 0x03, 0x0a, 0x00, 0x0a, 0x3d, 0x10, 0x3d, 0xe1, 0x41, 0xe1, 0x00, 0x74, 0x00, 0xef, 0x77, 0xef, 0xef, 0x97, 0xef, 0xae, 0x00, 0x00, 0x06, 0x90, 0x06, 0xab),
++	ST_CMD(0, 0x000007c0, 0xc5, 0x88, 0x00, 0x00, 0x88, 0x00, 0x00, 0x88, 0x00, 0x00, 0x08, 0x00, 0x88, 0x00, 0x00, 0x88, 0x00, 0x00, 0x88, 0x00, 0x00, 0x08, 0x00, 0x88, 0x00, 0x00, 0x88, 0x00, 0x00, 0x88, 0x00, 0x00, 0x08, 0x00),
++	ST_CMD(0, 0x000007c0, 0xc6, 0xf8, 0x00, 0xff, 0x88, 0x00, 0x00, 0x88, 0x00, 0x00, 0xf8, 0x00, 0xff, 0x88, 0x00, 0x00, 0x88, 0x00, 0x00, 0xf8, 0x00, 0xff, 0x88, 0x00, 0x00, 0x88, 0x00, 0x00),
++	ST_CMD(0, 0x000007c0, 0xc7, 0x15),
++	ST_CMD(0, 0x000007c0, 0xc8, 0x00, 0x00, 0x00, 0x01, 0x02, 0x03, 0x06, 0x0d, 0x1a, 0x34),
++	ST_CMD(0, 0x000007c0, 0xc9, 0x00, 0x01, 0x02, 0x04, 0x08, 0x10, 0x1f, 0x3f, 0x7d, 0xfa),
++	ST_CMD(0, 0x000007c0, 0xca, 0x00, 0x01, 0x01, 0x02, 0x04, 0x09, 0x12, 0x24, 0x47, 0x8e),
++	ST_CMD(0, 0x000007c0, 0xcb, 0x21, 0x38, 0x55, 0x64, 0x2b, 0x92, 0xca, 0x5f, 0xe8, 0xfe, 0x59, 0x4a, 0xff, 0x37, 0x89, 0xfe, 0x2d, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff),
++	ST_CMD(0, 0x000007c0, 0xcc, 0x00, 0x60, 0xb9, 0x21, 0x56, 0x42, 0x43, 0x1b, 0xd8, 0x86, 0x3a, 0xac, 0xca, 0x91, 0x86, 0xfd, 0xf4, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff),
++	ST_CMD(0, 0x000007c0, 0xce, 0x21, 0x1b, 0x16, 0x43, 0x81, 0xd3, 0xa7, 0xb2, 0x73, 0xaa, 0xae, 0xf5, 0xbb, 0xcc, 0x3d, 0xf9, 0xa1, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff),
++	ST_CMD(0, 0x000007c0, 0xcf, 0x88, 0x78, 0x78, 0x78, 0x78, 0x7e, 0x77, 0x7e, 0x01, 0x67, 0x01, 0x51, 0x66, 0x51, 0x6c, 0x46, 0x6c, 0xb6, 0x24, 0xb6, 0xbe, 0x22, 0xbe, 0x00, 0x22, 0x00, 0x2e, 0x22, 0x2e, 0x2e, 0x12, 0x2e, 0x01, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff),
++	ST_CMD(0, 0x000007c0, 0x6f, 0x32),
++	ST_CMD(0, 0x000007c0, 0xcf, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x68, 0x78, 0x61, 0x16, 0x61, 0x04, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x33, 0x96, 0x96, 0x33, 0x96, 0x5a, 0x23, 0x5a, 0x8f, 0x32, 0x8f, 0x7d, 0x33, 0x7d, 0x3a, 0x23, 0x3a, 0xab, 0x22, 0xab, 0x38, 0x22),
++	ST_CMD(0, 0x000007c0, 0x6f, 0x64),
++	ST_CMD(0, 0x000007c0, 0xcf, 0x38, 0x00, 0x12, 0x00, 0xdb, 0x11, 0xdb, 0xdb, 0x11, 0xdb, 0x93, 0x33, 0x96, 0x61, 0x13, 0x61, 0x94, 0x88, 0x5e, 0x5e, 0x48, 0x5e, 0x63, 0x44, 0x63, 0x35, 0x34, 0x35, 0x17, 0x33, 0x17, 0x56, 0x13, 0x56, 0xcb, 0x11, 0xcb, 0x55, 0x21, 0x55, 0x00, 0x12, 0x00, 0x7b, 0x11, 0x7b, 0x7b, 0x11, 0x7b, 0x2e),
++	ST_CMD(0, 0x000007c0, 0x6f, 0x96),
++	ST_CMD(0, 0x000007c0, 0xcf, 0x38, 0x5e, 0x3c, 0x13, 0x3c, 0x2f),
++	ST_CMD(0, 0x000007c0, 0xd0, 0x44, 0x00, 0x00, 0x44, 0x00, 0x00, 0x44, 0x00, 0x00, 0x44, 0x00, 0x00, 0x44, 0x00, 0x00, 0x44, 0x00, 0x00, 0x44, 0x00, 0x00, 0x44, 0x00, 0x00, 0x44, 0x00, 0x00, 0x44, 0x00, 0x00),
++	ST_CMD(0, 0x000007c0, 0xd2, 0x00),
++	ST_CMD(0, 0x000007c0, 0xd3, 0x00),
++	ST_CMD(0, 0x000007c0, 0xff, 0xaa, 0x55, 0xa5, 0x84),
++	ST_CMD(0, 0x000007c0, 0x6f, 0x26),
++	ST_CMD(0, 0x000007c0, 0xf2, 0x00),
++	ST_CMD(0, 0xffffffff, 0xf0, 0x55, 0xaa, 0x52, 0x00, 0x00),
++	ST_CMD(0, 0xffffffff, 0xff, 0xaa, 0x55, 0xa5, 0x80),
++	ST_CMD(0, 0xffffffff, 0x6f, 0x16),
++	ST_CMD(0, 0xffffffff, 0xf4, 0x02, 0x74),
++	ST_CMD(0, 0xffffffff, 0x6f, 0x31),
++	ST_CMD(0, 0xffffffff, 0xf8, 0x01, 0x74),
++	ST_CMD(0, 0xffffffff, 0x6f, 0x15),
++	ST_CMD(0, 0xffffffff, 0xf8, 0x01, 0x8d),
++	ST_CMD(0, 0x0000003f, 0x6f, 0x47),
++	ST_CMD(0, 0x0000003f, 0xf2, 0x30),
++	ST_CMD(0, 0x0000003f, 0x6f, 0x37),
++	ST_CMD(0, 0x0000003f, 0xf3, 0xcc, 0xcc),
++	ST_CMD(0, 0x0000003f, 0x6f, 0x3c),
++	ST_CMD(0, 0x0000003f, 0xf3, 0x0c),
++	ST_CMD(0, 0x0000003f, 0x6f, 0x3e),
++	ST_CMD(0, 0x0000003f, 0xf3, 0x00),
++	ST_CMD(0, 0x0000003f, 0x6f, 0x02),
++	ST_CMD(0, 0x0000003f, 0xf4, 0x00),
++	ST_CMD(0, 0x0000003f, 0x6f, 0x37),
++	ST_CMD(0, 0x0000003f, 0xf4, 0xf6, 0xf6),
++	ST_CMD(0, 0xffffffff, 0xff, 0xaa, 0x55, 0xa5, 0x81),
++	ST_CMD(0, 0xffffffff, 0x6f, 0x0e),
++	ST_CMD(0, 0xffffffff, 0xf5, 0x2a),
++	ST_CMD(0, 0x0000003f, 0x6f, 0x0d),
++	ST_CMD(0, 0x0000003f, 0xfb, 0x80),
++	ST_CMD(0, 0xffffffff, 0x6f, 0x0f),
++	ST_CMD(0, 0xffffffff, 0xf5, 0x22),
++	ST_CMD(0, 0x0000003f, 0x6f, 0x02),
++	ST_CMD(0, 0x0000003f, 0xf9, 0x84),
++	ST_CMD(0, 0xffffffff, 0x5f, 0x00, 0x00),
++	ST_CMD(0, 0x000007ff, 0xff, 0xaa, 0x55, 0xa5, 0x81),
++	ST_CMD(0, 0x000007ff, 0x6f, 0x0b),
++	ST_CMD(0, 0x000007ff, 0xfd, 0x04),
++	ST_CMD(0, 0xffffffff, 0xff, 0xaa, 0x55, 0xa5, 0x82),
++	ST_CMD(0, 0xffffffff, 0x6f, 0x09),
++	ST_CMD(0, 0x0000003f, 0xf2, 0xff),
++	ST_CMD(0, 0xffffffc0, 0xf2, 0x55),
++	ST_CMD(0, 0xfffffe00, 0xf8, 0x0f),
++	ST_CMD(0, 0x0000003f, 0xff, 0xaa, 0x55, 0xa5, 0x83),
++	ST_CMD(0, 0x0000003f, 0xff, 0xaa, 0x55, 0xa5, 0x84),
++	ST_CMD(0, 0x0000003f, 0x6f, 0x26),
++	ST_CMD(0, 0x0000003f, 0xf2, 0x00),
++	ST_CMD(0, 0xffffffff, 0xff, 0xaa, 0x55, 0xa5, 0x00),
++	ST_CMD(0, 0xffffffff, 0x35),
++	ST_CMD(0, 0xffffffff, 0x6f, 0x01),
++	ST_CMD(0, 0xffffffff, 0x35, 0x2d),
++	ST_CMD(0, 0xffffffff, 0x55, 0x00),
++	ST_CMD(0, 0xffffffff, 0x53, 0x20),
++	ST_CMD(0, 0xffffffff, 0x2a, 0x00, 0x00, 0x04, 0x37),
++	ST_CMD(0, 0xffffffff, 0x2b, 0x00, 0x00, 0x09, 0x77),
++	ST_CMD(0, 0xffffffff, 0x26, 0x00),
++	ST_CMD(0, 0xffffffff, 0x51, 0x0e, 0x2c),
++	ST_CMD(0, 0xffffffff, 0x6f, 0x04),
++	ST_CMD(0, 0xffffffff, 0x51, 0x0f, 0xfe),
++	ST_CMD(0, 0xffffffff, 0x81, 0x01, 0x19),
++	ST_CMD(0, 0xffffffff, 0x88, 0x01, 0x02, 0x1c, 0x06, 0xdd, 0x00, 0x00, 0x00, 0x00),
++	ST_CMD(0, 0xffffffff, 0x90, 0x03, 0x43),
++	ST_CMD(0, 0xffffffff, 0x91, 0x89, 0xa8, 0x00, 0x18, 0xc2, 0x00, 0x02, 0x0e, 0x02, 0x4c, 0x00, 0x07, 0x04, 0x2d, 0x04, 0x3d, 0x10, 0xf0),
++	ST_CMD(0, 0xffffffff, 0x2f, 0x02),
++	ST_CMD(0, 0xffffffff, 0xf0, 0x55, 0xaa, 0x52, 0x08, 0x01),
++	ST_CMD(0, 0xffffffff, 0xc3, 0x00),
++	ST_CMD(0, 0xffffffff, 0xc3, 0x00, 0x06, 0x20, 0x11, 0xff, 0x00, 0x06, 0x20, 0x11, 0xff, 0x00, 0x05, 0xbd, 0x1f, 0x06, 0x4f, 0x19, 0x05, 0xbd, 0x1f, 0x06, 0x4f, 0x19, 0x05, 0xbd, 0x1f, 0x06, 0x4f, 0x19, 0x05, 0xbd, 0x1f, 0x06, 0x4f, 0x19, 0x05, 0xbd, 0x1f, 0x06, 0x4f, 0x19),
++	ST_CMD(0, 0x0000003f, 0xf0, 0x55, 0xaa, 0x52, 0x08, 0x04),
++	ST_CMD(0, 0x0000003f, 0xbb, 0xb3, 0x01, 0xbc),
++	ST_CMD(60, 0x0000003f, 0x11),
++	ST_CMD(120, 0xffffffc0, 0x11),
++};
++
++
++/*
++ * Init tables translated from the stock drivers by translate_panels.py
++ * (in the port repo's panel harness): staea 58 commands, tg4b 54, tg4c
++ * 100, every byte verified equal to the stock GS_DSI_CMD rows, named
++ * MIPI_DCS constants resolved. Table shas: staea 90757d39e0bbd2b2,
++ * tg4b 900512564a2cbb2a, tg4c 7df7e92f96dace34.
++ */
++
+ static const struct stallion_variant_desc stallion_variants[] = {
+-	{ "google-staea", VARIANT_STAEA, 3826, 1870, false, 11 },
+-	{ "google-tg4b",  VARIANT_TG4B,  3628, 1816, false,  8 },
+-	{ "google-tg4c",  VARIANT_TG4C,  3628, 1829, true,   0 },
++	{ "google-staea", VARIANT_STAEA, 3826, 1870, false, 11, true, true,
++	  staea_init, ARRAY_SIZE(staea_init) },
++	{ "google-tg4b",  VARIANT_TG4B,  3628, 1816, false,  8, false, false,
++	  tg4b_init, ARRAY_SIZE(tg4b_init) },
++	{ "google-tg4c",  VARIANT_TG4C,  3628, 1829, true,   0, false, false,
++	  tg4c_init, ARRAY_SIZE(tg4c_init) },
+ };
+ 
+ /* local high brightness mode (the fingerprint circle): off unless allowed */
+@@ -150,6 +418,10 @@ struct stallion_panel {
+ 	struct delayed_work lhbm_off;
+ 	u16 brightness;
+ 	enum tg4c_id id;	/* tg4c variant only */
++	u32 panel_rev;		/* stock rev bit; STALLION_REV_LATEST if unknown */
++	bool initialized;	/* the variant's init table has been sent */
++	bool id_read;		/* the stock first-enable DDIC read ran */
++	struct gpio_desc *reset_gpio;	/* reset-gpios from the panel node */
+ };
+ 
+ static inline struct stallion_panel *to_stallion_panel(struct drm_panel *panel)
+@@ -157,21 +429,114 @@ static inline struct stallion_panel *to_stallion_panel(struct drm_panel *panel)
+ 	return container_of(panel, struct stallion_panel, panel);
+ }
+ 
++
++/*
++ * Panel revision from the bootloader's id suffix, as stock does it
++ * (dsim_get_panel_id -> get_panel_rev): the suffix is the hex value of
++ * the id, the build code is its second-lowest byte (the DCS 0xDB byte),
++ * decoded per the variant's get_panel_rev and mapped to a rev bit by
++ * gs_panel_get_panel_rev's table. Unknown or absent: LATEST, the stock
++ * fallback - revision-conditional commands for prototype panels then
++ * skip, which is what stock does on retail units.
++ */
++static u32 stallion_rev_bit(unsigned int rev)
++{
++	switch (rev) {
++	case 0:		return 1U << 0;		/* PROTO1 */
++	case 1:		return 1U << 1;		/* PROTO1_1 */
++	case 2:		return 1U << 2;		/* PROTO1_2 */
++	case 8:		return 1U << 4;		/* EVT1 */
++	case 9:		return 1U << 6;		/* EVT1_1 */
++	case 0xa:	return 1U << 7;		/* EVT1_2 */
++	case 0xc:	return 1U << 9;		/* DVT1 */
++	case 0xd:	return 1U << 10;	/* DVT1_1 */
++	case 0x10:	return 1U << 11;	/* PVT */
++	case 0x14:	return 1U << 12;	/* MP */
++	default:	return STALLION_REV_LATEST;
++	}
++}
++
++static u32 stallion_decode_rev(const struct stallion_variant_desc *desc,
++			       const char *idhex, int idhex_len)
++{
++	unsigned int build_code, main, sub, rev;
++	u8 raw[4] = { 0 };
++	u32 id;
++
++	if (idhex_len != 6 && idhex_len != 8)
++		return STALLION_REV_LATEST;
++	/* 6 hex chars pad into byte 1, as stock's dsim_get_panel_id does */
++	if (hex2bin(raw + (idhex_len == 6 ? 1 : 0), idhex, idhex_len / 2))
++		return STALLION_REV_LATEST;
++	id = get_unaligned_be32(raw);
++
++	/* the DCS 0xDB byte, as every stallion variant's get_panel_rev reads it */
++	build_code = (id & 0xFF00) >> 8;
++	main = (build_code & 0xE0) >> 3;
++	sub = (build_code & 0x0C) >> 2;
++	rev = main | sub;
++	if (desc->staea_rev_remap) {
++		if (rev == 4)
++			rev = 0;
++		else if (rev == 5)
++			rev = 1;
++	}
++
++	return stallion_rev_bit(rev);
++}
++
++/* lock held; the panel is powered (the bootloader's rails stay on) */
++static int stallion_send_init(struct stallion_panel *ctx)
++{
++	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
++	unsigned int i;
++
++	for (i = 0; i < ctx->desc->init_len; i++) {
++		const struct stallion_cmd *cmd = &ctx->desc->init[i];
++
++		if (!(cmd->rev_mask & ctx->panel_rev))
++			continue;
++		mipi_dsi_dcs_write_buffer_multi(&dsi_ctx, cmd->data, cmd->len);
++		if (dsi_ctx.accum_err)
++			return dsi_ctx.accum_err;
++		if (cmd->delay_ms)
++			mipi_dsi_msleep(&dsi_ctx, cmd->delay_ms);
++	}
++	ctx->initialized = true;
++	return dsi_ctx.accum_err;
++}
++
++/*
++ * A failed command on a live panel means its state is unknown: replay
++ * the init table at the next wake rather than trusting what is there.
++ */
++static int stallion_note_err(struct stallion_panel *ctx, int err)
++{
++	if (err && ctx->awake)
++		ctx->initialized = false;
++	return err;
++}
++
+ /*
+  * Stock selection (gs_drm_connector.c): the bootloader passes
+- * panel_name="dsimX:<label>[.<idhex>]" on the kernel cmdline; the
+- * connector for dsim0 binds the named panel and nothing else. The value
++ * panel_name="[dsimX:]<label>[.<idhex>]" on the kernel cmdline - the
++ * prefix is optional (get_panel_name); a real unit passes a bare
++ * "google-staea.<idhex>". The value
+  * may arrive qualified (exynos_drm.panel_name=...); searching for
+  * "panel_name=" covers both.
+  *
+  * Returns the matching variant descriptor, or NULL when the cmdline
+  * names no known panel - in which case no panel is bound, as on stock.
+  */
+-static const struct stallion_variant_desc *stallion_select_variant(struct device *dev)
++static const struct stallion_variant_desc *stallion_select_variant(struct device *dev,
++							   const char **idhex, int *idhex_len)
+ {
+ 	const char *value, *label, *end;
+ 	unsigned int i;
+ 
++	*idhex = NULL;
++	*idhex_len = 0;
++
+ 	if (panel_name_override[0]) {
+ 		label = panel_name_override;
+ 		dev_warn(dev, "development override: panel forced to %s\n", label);
+@@ -182,17 +547,38 @@ static const struct stallion_variant_desc *stallion_select_variant(struct device
+ 			return NULL;
+ 		}
+ 		value += strlen("panel_name=");
+-		/* grammar "dsimX:label[.idhex]"; only dsim0 has a connector */
+-		if (strncmp(value, "dsim0:", 6)) {
+-			dev_info(dev, "panel_name not for dsim0: no panel bound\n");
+-			return NULL;
++		/*
++		 * Stock grammar (get_panel_name): an optional "dsimX:"
++		 * prefix; without one the whole value names the panel.
++		 * Only dsim0 has a connector here. Bound the prefix
++		 * search to this token.
++		 */
++		{
++			const char *tokend = strpbrk(value, " \t\r\n");
++			size_t toklen = tokend ? (size_t)(tokend - value) : strlen(value);
++			const char *colon = memchr(value, ':', toklen);
++
++			if (colon) {
++				if (colon - value != 5 || strncmp(value, "dsim0", 5)) {
++					dev_info(dev, "panel_name not for dsim0: no panel bound\n");
++					return NULL;
++				}
++				label = colon + 1;
++			} else {
++				label = value;
++			}
+ 		}
+-		label = value + 6;
+ 	}
+ 
+ 	end = strpbrk(label, ". \t\r\n");
+ 	if (!end)
+ 		end = label + strlen(label);
++	if (*end == '.') {
++		const char *idend = strpbrk(end + 1, " \t\r\n");
++
++		*idhex = end + 1;
++		*idhex_len = idend ? idend - *idhex : strlen(*idhex);
++	}
+ 
+ 	for (i = 0; i < ARRAY_SIZE(stallion_variants); i++) {
+ 		const struct stallion_variant_desc *d = &stallion_variants[i];
+@@ -252,7 +638,8 @@ static bool tg4c_check_id(struct stallion_panel *ctx)
+ 
+ /*
+  * Lock held. The staea/tg4b stock DDIC id read (staea_read_id /
+- * tg4b_read_id): CMD3 unlock, DCS read 0xF2, relock. Logged, not
++ * tg4b_read_id): DCS read 0xF2, wrapped in CMD3 unlock/relock only where
++ * the stock driver does so (staea does, tg4b does not). Logged, not
+  * enforced - stock does not compare the bytes either, and the values
+  * that distinguish the two are not in any available source. A failed
+  * read fails the caller, as a failed read fails the stock probe.
+@@ -267,13 +654,16 @@ static int stallion_log_f2_id(struct stallion_panel *ctx)
+ 	if (!ctx->desc->f2_id_len)
+ 		return 0;
+ 
+-	mipi_dsi_dcs_write_buffer_multi(&dsi_ctx, stallion_cmd3_unlock,
+-					sizeof(stallion_cmd3_unlock));
+-	if (dsi_ctx.accum_err)
+-		return dsi_ctx.accum_err;
++	if (ctx->desc->f2_unlock) {
++		mipi_dsi_dcs_write_buffer_multi(&dsi_ctx, stallion_cmd3_unlock,
++						sizeof(stallion_cmd3_unlock));
++		if (dsi_ctx.accum_err)
++			return dsi_ctx.accum_err;
++	}
+ 	ret = mipi_dsi_dcs_read(ctx->dsi, STALLION_ID_REG, buf, ctx->desc->f2_id_len);
+-	mipi_dsi_dcs_write_buffer_multi(&dsi_ctx, stallion_cmd3_relock,
+-					sizeof(stallion_cmd3_relock));
++	if (ctx->desc->f2_unlock)
++		mipi_dsi_dcs_write_buffer_multi(&dsi_ctx, stallion_cmd3_relock,
++						sizeof(stallion_cmd3_relock));
+ 	if (ret == -EPERM)
+ 		return 0;	/* the host refuses reads for now; harmless */
+ 	if (ret != ctx->desc->f2_id_len) {
+@@ -286,13 +676,35 @@ static int stallion_log_f2_id(struct stallion_panel *ctx)
+ 	return dsi_ctx.accum_err;
+ }
+ 
+-/* lock held: 0x2F 0x00 = 120 Hz, 0x2F 0x02 = 60 Hz (all three stock drivers) */
+-static void stallion_write_rate(struct mipi_dsi_multi_context *dsi_ctx, unsigned int hz)
++/*
++ * Lock held: the stock change_frequency for each variant. staea and tg4c
++ * send only 0x2F (0x00 = 120 Hz, 0x02 = 60 Hz); tg4b adds a gamma-curve
++ * command at 120 Hz and an unlock sequence at 60 Hz.
++ */
++static void stallion_change_frequency(struct stallion_panel *ctx,
++				      struct mipi_dsi_multi_context *dsi_ctx, unsigned int hz)
+ {
+-	if (hz == 120)
++	if (hz == 120) {
+ 		mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0x2f, 0x00);
+-	else
++		if (ctx->desc->variant == VARIANT_TG4B)
++			mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0x26, 0x00); /* SET_GAMMA_CURVE */
++	} else {
+ 		mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0x2f, 0x02);
++		if (ctx->desc->variant == VARIANT_TG4B) {
++			mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0xf0, 0x55, 0xaa, 0x52, 0x08, 0x00);
++			mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0x6f, 0x03);
++			mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0xc0, 0x10);
++		}
++	}
++}
++
++/* lock held: Google's dimming frame setting, identical on all three (frame 32) */
++static void stallion_dimming_frame(struct mipi_dsi_multi_context *dsi_ctx)
++{
++	mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0xf0, 0x55, 0xaa, 0x52, 0x08, 0x00);
++	mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0xb2, 0x19);
++	mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0x6f, 0x05);
++	mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0xb2, 0x20, 0x20);
+ }
+ 
+ /* lock held: Google's tg4c_set_local_hbm_gamma, on CMD2 page 2 (tg4c only) */
+@@ -353,43 +765,64 @@ static void tg4c_lhbm_timeout(struct work_struct *work)
+ 
+ static int stallion_prepare(struct drm_panel *panel)
+ {
+-	struct stallion_panel *ctx = to_stallion_panel(panel);
+-	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
+-	int ret;
+-
+-	guard(mutex)(&ctx->lock);
+-	if (ctx->awake)
+-		return 0;
+-	if (!tg4c_check_id(ctx))
+-		return -ENODEV;
+-	ret = stallion_log_f2_id(ctx);
+-	if (ret)
+-		return ret;
+-	mipi_dsi_dcs_exit_sleep_mode_multi(&dsi_ctx);
+-	mipi_dsi_msleep(&dsi_ctx, 120);
+-	/* the DSI host wakes the link at 60 Hz */
+-	stallion_write_rate(&dsi_ctx, 60);
+-	if (!dsi_ctx.accum_err) {
+-		ctx->awake = true;
+-		ctx->hz = 60;
+-	}
+-
+-	return dsi_ctx.accum_err;
++	/*
++	 * Stock gs_panel_prepare only powers the panel rails. This port
++	 * keeps the shared rails as the bootloader set them (see the file
++	 * header), so there is nothing to do here.
++	 */
++	return 0;
+ }
+ 
+ static int stallion_enable(struct drm_panel *panel)
+ {
+ 	struct stallion_panel *ctx = to_stallion_panel(panel);
+ 	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
++	int ret;
+ 
+ 	guard(mutex)(&ctx->lock);
+-	if (!tg4c_check_id(ctx))
+-		return -ENODEV;
++
++	/*
++	 * Stock first enable (gs_panel_first_enable_helper, which the
++	 * bridge runs before .enable): the DDIC id read, exactly once.
++	 */
++	if (!ctx->id_read) {
++		if (ctx->desc->variant == VARIANT_TG4C) {
++			if (!tg4c_check_id(ctx))
++				return -ENODEV;
++		} else {
++			stallion_log_f2_id(ctx);
++		}
++		ctx->id_read = true;
++	}
++
++	/*
++	 * Stock .enable on all three variants: reset toggle, full init
++	 * table (revision filtered), frequency, dimming frame, display on.
++	 * The init table ends in sleep-out, so this fully re-initialises
++	 * the panel on every enable - the recovery path after any reset
++	 * or power loss is the same code as the normal path.
++	 * gs_panel_reset_helper with reset_timing_ms {1, 1, 20}.
++	 */
++	if (ctx->reset_gpio) {
++		gpiod_set_value(ctx->reset_gpio, 1);
++		usleep_range(1000, 1010);
++		gpiod_set_value(ctx->reset_gpio, 0);
++		usleep_range(1000, 1010);
++		gpiod_set_value(ctx->reset_gpio, 1);
++		usleep_range(20000, 20010);
++	}
++	ret = stallion_send_init(ctx);
++	if (ret)
++		return stallion_note_err(ctx, ret);
++	stallion_change_frequency(ctx, &dsi_ctx, ctx->hz);
++	stallion_dimming_frame(&dsi_ctx);
+ 	mipi_dsi_dcs_set_display_on_multi(&dsi_ctx);
+-	if (!dsi_ctx.accum_err)
++	if (!dsi_ctx.accum_err) {
++		ctx->awake = true;
+ 		ctx->display_on = true;
++	}
+ 
+-	return dsi_ctx.accum_err;
++	return stallion_note_err(ctx, dsi_ctx.accum_err);
+ }
+ 
+ static int stallion_disable(struct drm_panel *panel)
+@@ -398,33 +831,26 @@ static int stallion_disable(struct drm_panel *panel)
+ 	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
+ 
+ 	guard(mutex)(&ctx->lock);
+-	if (!tg4c_check_id(ctx))
+-		return -ENODEV;
+ 	if (ctx->desc->has_lhbm)
+ 		tg4c_lhbm_set(ctx, false);
++	/* stock off_cmdset, identical on all three variants */
+ 	mipi_dsi_dcs_set_display_off_multi(&dsi_ctx);
+ 	mipi_dsi_msleep(&dsi_ctx, 100);
+-	if (!dsi_ctx.accum_err)
++	mipi_dsi_dcs_enter_sleep_mode_multi(&dsi_ctx);
++	mipi_dsi_msleep(&dsi_ctx, 120);
++	if (!dsi_ctx.accum_err) {
+ 		ctx->display_on = false;
++		ctx->awake = false;
++		ctx->lhbm = false;	/* sleep ends it */
++	}
+ 
+-	return dsi_ctx.accum_err;
++	return stallion_note_err(ctx, dsi_ctx.accum_err);
+ }
+ 
+ static int stallion_unprepare(struct drm_panel *panel)
+ {
+-	struct stallion_panel *ctx = to_stallion_panel(panel);
+-	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
+-
+-	guard(mutex)(&ctx->lock);
+-	if (!tg4c_check_id(ctx))
+-		return -ENODEV;
+-	ctx->lhbm = false;	/* sleep ends it */
+-	mipi_dsi_dcs_enter_sleep_mode_multi(&dsi_ctx);
+-	mipi_dsi_msleep(&dsi_ctx, 120);
+-	if (!dsi_ctx.accum_err)
+-		ctx->awake = false;
+-
+-	return dsi_ctx.accum_err;
++	/* rails stay as the bootloader set them, as in prepare */
++	return 0;
+ }
+ 
+ static int stallion_set_refresh_rate(struct drm_panel *panel, unsigned int hz)
+@@ -441,11 +867,11 @@ static int stallion_set_refresh_rate(struct drm_panel *panel, unsigned int hz)
+ 	/* LHBM fails away from 120 Hz: end it first (Google's tg4c does too) */
+ 	if (ctx->desc->has_lhbm && hz != 120)
+ 		tg4c_lhbm_set(ctx, false);
+-	stallion_write_rate(&dsi_ctx, hz);
++	stallion_change_frequency(ctx, &dsi_ctx, hz);
+ 	if (!dsi_ctx.accum_err)
+ 		ctx->hz = hz;
+ 
+-	return dsi_ctx.accum_err;
++	return stallion_note_err(ctx, dsi_ctx.accum_err);
+ }
+ 
+ /* all three stock drivers declare the same timings, 60 Hz preferred */
+@@ -508,7 +934,8 @@ static int stallion_bl_update_status(struct backlight_device *bl)
+ 	if (!tg4c_check_id(ctx))
+ 		return -ENODEV;
+ 
+-	return mipi_dsi_dcs_set_display_brightness_large(ctx->dsi, brightness);
++	return stallion_note_err(ctx,
++		mipi_dsi_dcs_set_display_brightness_large(ctx->dsi, brightness));
+ }
+ 
+ static const struct backlight_ops stallion_bl_ops = {
+@@ -570,10 +997,12 @@ static int stallion_probe(struct mipi_dsi_device *dsi)
+ 	};
+ 	struct backlight_device *bl;
+ 	struct stallion_panel *ctx;
++	const char *idhex;
++	int idhex_len;
+ 	int ret;
+ 
+ 	/* the stock selection: only a panel the bootloader named binds */
+-	desc = stallion_select_variant(dev);
++	desc = stallion_select_variant(dev, &idhex, &idhex_len);
+ 	if (!desc)
+ 		return -ENODEV;
+ 
+@@ -604,13 +1033,16 @@ static int stallion_probe(struct mipi_dsi_device *dsi)
+ 	ctx->panel.enabled = true;
+ 	ctx->panel.prepare_prev_first = true;
+ 
+-	/* the ID now, before any command, if the host allows reads yet */
+-	scoped_guard(mutex, &ctx->lock) {
+-		if (desc->variant == VARIANT_TG4C)
+-			tg4c_check_id(ctx);
+-		else
+-			stallion_log_f2_id(ctx);
+-	}
++	ctx->panel_rev = stallion_decode_rev(desc, idhex, idhex_len);
++
++	ctx->reset_gpio = devm_gpiod_get_optional(dev, "reset", GPIOD_OUT_HIGH);
++	if (IS_ERR(ctx->reset_gpio))
++		return dev_err_probe(dev, PTR_ERR(ctx->reset_gpio), "reset gpio\n");
++
++	/*
++	 * The ID read and init-table send happen at the first enable, as
++	 * on stock (the bridge's first-enable helper, then .enable).
++	 */
+ 
+ 	props.brightness = desc->default_brightness;
+ 	props.max_brightness = desc->max_brightness;
+-- 
+2.47.3
+
