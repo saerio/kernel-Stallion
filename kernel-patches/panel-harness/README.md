@@ -21,28 +21,22 @@ s1-normal, s2-fail-init <write-index>, s3-refuse-reads.
 ## What equality means here (precise)
 
 RAW equality: byte-for-byte identical trace files. This is the primary
-result metric. As of the 2026-11-29 checkpoint, s1 RAW traces differ by
-exactly 18 event lines, enumerated completely below, and nothing else:
+result metric. As of the 2026-11-29 02:20 UTC checkpoint (Phase B, the
+port's real regulator lifecycle), s1-normal and s3-refuse-reads are
+RAW-identical, including every rail event: the port's prepare now
+emits PWR vddi=1, PWR vci=1, PWR vddd=1, D 11000 and its unprepare
+G reset=0, PWR vddd=0, PWR vci=0, PWR vddi=0, D 1000, exactly as the
+stock model does (216 and 176 events, 0 diff lines).
 
-  1. 3x stock prepare block: PWR vddi=1, PWR vci=1, PWR vddd=1, D 11000
-  2. 3x stock unprepare block: G reset=0, PWR vddd=0, PWR vci=0,
-     PWR vddi=0, D 1000
-
-Note (2) contains a GPIO event: stock drives the reset line LOW at
-unprepare (part of its power-off sequence); the port holds reset high
-because it never powers the panel down. This is a real output-state
-difference, grouped with the rail events because it is part of the same
-retained-rails limitation, not because it is a DSI event.
-
-NORMALIZED equality: RAW traces minus exactly the event classes above
-(PWR lines, the two rail-settle delays D 11000/D 1000 that directly
-follow rail operations, and the unprepare-time G reset=0). No other
-event class is excluded. All W, R, reset-toggle G events inside
-enable/disable, and all other D delays are compared. s1 and s3 are
-NORMALIZED-identical; s2 is NORMALIZED-identical during every
-enable/disable and differs between a failed enable and the next one
+NORMALIZED equality: the pre-Phase-B metric, when the port's
+prepare/unprepare were no-ops and the 18 rail/reset-low event lines
+above had no port counterpart. It is kept here for history; with the
+rail lifecycle implemented it excludes nothing that differs. All W, R,
+reset-toggle G events inside enable/disable, and all D delays are
+compared. s2 differs only between a failed enable and the next one
 (stock pipes brightness/rate writes into a panel of unknown state; the
-port withholds them until a clean enable - the port's only intentional
+port withholds them until a clean enable and replays the full init
+table at that next enable - the port's only intentional
 behavioral addition, it tracks errors stock cannot report).
 
 ## Scope of the accepted finding

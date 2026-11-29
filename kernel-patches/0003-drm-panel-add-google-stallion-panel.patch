@@ -19,12 +19,48 @@ in docs/PANEL-DIFFERENTIAL.md.
 
 By Instinct
 ---
+diff --git a/drivers/gpu/drm/panel/Kconfig b/drivers/gpu/drm/panel/Kconfig
+index d82882275..eb0c567d0 100644
+--- a/drivers/gpu/drm/panel/Kconfig
++++ b/drivers/gpu/drm/panel/Kconfig
+@@ -237,6 +237,19 @@ config DRM_PANEL_GOOGLE_TG4C
+ 	  running, switches it between 60 and 120 Hz, puts it to sleep and
+ 	  exposes its brightness as a backlight.
+ 
++config DRM_PANEL_GOOGLE_STALLION
++	tristate "Google stallion (Pixel 10a) panel multiplexer"
++	depends on OF
++	depends on DRM_MIPI_DSI
++	depends on BACKLIGHT_CLASS_DEVICE
++	help
++	  Say Y or M here if you want to enable support for the Google
++	  Pixel 10a panel multiplexer. The bootloader names one of the
++	  staea, tg4b or tg4c panels on the kernel cmdline; the named
++	  panel is taken over as the bootloader left it, switched between
++	  60 and 120 Hz, put to sleep and woken, and its brightness is
++	  exposed as a backlight. With no named panel nothing binds.
++
+ config DRM_PANEL_LVDS
+ 	tristate "Generic LVDS panel driver"
+ 	depends on OF
+diff --git a/drivers/gpu/drm/panel/Makefile b/drivers/gpu/drm/panel/Makefile
+index e9506c172..6878d6f96 100644
+--- a/drivers/gpu/drm/panel/Makefile
++++ b/drivers/gpu/drm/panel/Makefile
+@@ -16,6 +16,7 @@ obj-$(CONFIG_DRM_PANEL_CHIPWEALTH_CH13726A) += panel-chipwealth-ch13726a.o
+ obj-$(CONFIG_DRM_PANEL_DSI_CM) += panel-dsi-cm.o
+ obj-$(CONFIG_DRM_PANEL_GOOGLE_HK3) += panel-google-hk3.o
+ obj-$(CONFIG_DRM_PANEL_GOOGLE_TG4C) += panel-google-tg4c.o
++obj-$(CONFIG_DRM_PANEL_GOOGLE_STALLION) += panel-google-stallion.o
+ obj-$(CONFIG_DRM_PANEL_LVDS) += panel-lvds.o
+ obj-$(CONFIG_DRM_PANEL_SIMPLE) += panel-simple.o
+ obj-$(CONFIG_DRM_PANEL_EDP) += panel-edp.o
 diff --git a/drivers/gpu/drm/panel/panel-google-stallion.c b/drivers/gpu/drm/panel/panel-google-stallion.c
 new file mode 100644
-index 000000000..aa8853e1e
+index 000000000..3ea8879bd
 --- /dev/null
 +++ b/drivers/gpu/drm/panel/panel-google-stallion.c
-@@ -0,0 +1,1187 @@
+@@ -0,0 +1,1249 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * Google stallion (Pixel 10a) DSI command-mode AMOLED panel multiplexer
@@ -98,6 +134,7 @@ index 000000000..aa8853e1e
 +#include <linux/mod_devicetable.h>
 +#include <linux/module.h>
 +#include <linux/mutex.h>
++#include <linux/regulator/consumer.h>
 +#include <linux/workqueue.h>
 +
 +#include <video/mipi_display.h>
@@ -452,6 +489,9 @@ index 000000000..aa8853e1e
 +	bool initialized;	/* the variant's init table has been sent */
 +	bool id_read;		/* the stock first-enable DDIC read ran */
 +	struct gpio_desc *reset_gpio;	/* reset-gpios from the panel node */
++	struct regulator *vci;		/* panel-exclusive VCI (ldo14m) */
++	struct regulator *vddi;		/* VDDI (bucka, regulator-always-on) */
++	struct regulator *vddd;		/* VDDD (disp-vddd gpio regulator) */
 +};
 +
 +static inline struct stallion_panel *to_stallion_panel(struct drm_panel *panel)
@@ -844,12 +884,34 @@ index 000000000..aa8853e1e
 +
 +static int stallion_prepare(struct drm_panel *panel)
 +{
++	struct stallion_panel *ctx = to_stallion_panel(panel);
++	struct device *dev = &ctx->dsi->dev;
++	int ret;
++
 +	/*
-+	 * Stock gs_panel_prepare only powers the panel rails. This port
-+	 * keeps the shared rails as the bootloader set them (see the file
-+	 * header), so there is nothing to do here.
++	 * Stock gs_panel_prepare powers the panel rails in the variant's
++	 * reg_ctrl order; staea's is VDDI, VCI, VDDD with an 11 ms settle
++	 * after VDDD (panel-gs-staea.c). regulator_enable on rails the
++	 * bootloader left up is a refcount, and the always-on VDDI (stock
++	 * s_bucka_reg) is never physically gated.
 +	 */
++	ret = regulator_enable(ctx->vddi);
++	if (ret)
++		return dev_err_probe(dev, ret, "enable vddi\n");
++	ret = regulator_enable(ctx->vci);
++	if (ret)
++		goto err_vddi;
++	ret = regulator_enable(ctx->vddd);
++	if (ret)
++		goto err_vci;
++	msleep(11);
 +	return 0;
++
++err_vci:
++	regulator_disable(ctx->vci);
++err_vddi:
++	regulator_disable(ctx->vddi);
++	return dev_err_probe(dev, ret, "enable panel rails\n");
 +}
 +
 +static int stallion_enable(struct drm_panel *panel)
@@ -957,7 +1019,19 @@ index 000000000..aa8853e1e
 +
 +static int stallion_unprepare(struct drm_panel *panel)
 +{
-+	/* rails stay as the bootloader set them, as in prepare */
++	struct stallion_panel *ctx = to_stallion_panel(panel);
++
++	/*
++	 * Stock _gs_panel_set_power(false) drives reset low before the
++	 * rails come down, then drops VDDD, VCI and VDDI with a 1 ms
++	 * delay after VDDI (staea reg_ctrl).
++	 */
++	if (ctx->reset_gpio)
++		gpiod_set_value(ctx->reset_gpio, 0);
++	regulator_disable(ctx->vddd);
++	regulator_disable(ctx->vci);
++	regulator_disable(ctx->vddi);
++	msleep(1);
 +	return 0;
 +}
 +
@@ -1147,6 +1221,30 @@ index 000000000..aa8853e1e
 +	if (IS_ERR(ctx->reset_gpio))
 +		return dev_err_probe(dev, PTR_ERR(ctx->reset_gpio), "reset gpio\n");
 +
++	ctx->vddi = devm_regulator_get(dev, "vddi");
++	if (IS_ERR(ctx->vddi))
++		return dev_err_probe(dev, PTR_ERR(ctx->vddi), "vddi supply\n");
++	ctx->vci = devm_regulator_get(dev, "vci");
++	if (IS_ERR(ctx->vci))
++		return dev_err_probe(dev, PTR_ERR(ctx->vci), "vci supply\n");
++	ctx->vddd = devm_regulator_get(dev, "vddd");
++	if (IS_ERR(ctx->vddd))
++		return dev_err_probe(dev, PTR_ERR(ctx->vddd), "vddd supply\n");
++
++	/*
++	 * The bootloader left the panel up (prepared above), so take the
++	 * rail references now: unprepare then balances them, and the
++	 * regulator core's late cleanup cannot switch off VCI or VDDD under
++	 * a live panel. Enabling a rail already on only adds a reference.
++	 */
++	ret = regulator_enable(ctx->vddi);
++	if (!ret)
++		ret = regulator_enable(ctx->vci);
++	if (!ret)
++		ret = regulator_enable(ctx->vddd);
++	if (ret)
++		return dev_err_probe(dev, ret, "take over panel rails\n");
++
 +	/*
 +	 * The ID read and init-table send happen at the first enable, as
 +	 * on stock (the bridge's first-enable helper, then .enable).
@@ -1212,3 +1310,84 @@ index 000000000..aa8853e1e
 +
 +MODULE_DESCRIPTION("Google stallion (Pixel 10a) DSI command mode panel multiplexer");
 +MODULE_LICENSE("GPL");
+diff --git a/drivers/regulator/s2mps11.c b/drivers/regulator/s2mps11.c
+index 2839998df..da3643d7c 100644
+--- a/drivers/regulator/s2mps11.c
++++ b/drivers/regulator/s2mps11.c
+@@ -2348,6 +2348,23 @@ static const struct regulator_desc s2mpg14_regulators[] = {
+ 		.enable_reg = S2MPG14_PMIC_L9M_CTRL,
+ 		.enable_mask = GENMASK(7, 6),
+ 		.enable_time = 128,
++	}, {
++		.name = "ldo14m",
++		.id = 13,
++		.of_match = of_match_ptr("ldo14m"),
++		.regulators_node = of_match_ptr("regulators"),
++		.ops = &s2mpg14_ldo_vsel_ops,
++		.type = REGULATOR_VOLTAGE,
++		.owner = THIS_MODULE,
++		/* Google's s2mpg14-regulator.c: LDO14M group 5, 64 x 25 mV */
++		.min_uV = 1800000,
++		.uV_step = 25000,
++		.n_voltages = 64,
++		.vsel_reg = S2MPG14_PMIC_L14M_CTRL,
++		.vsel_mask = GENMASK(5, 0),
++		.enable_reg = S2MPG14_PMIC_L14M_CTRL,
++		.enable_mask = BIT(7),
++		.enable_time = 128,
+ 	}, {
+ 		.name = "ldo19m",
+ 		.id = 18,
+@@ -2514,6 +2531,27 @@ static const struct regulator_desc s2mpg15_regulators[] = {
+ 		.enable_mask = BIT(7),
+ 		.enable_time = 128,
+ 	},
++	{
++		/*
++		 * Google's s2mpg15-regulator.c: BUCKA group 2 (600 mV + 255 x
++		 * 12.5 mV, 256 steps), OUT at 0x2a, CTRL at 0x29, enable bits
++		 * 7:6. Stock declares the rail regulator-always-on.
++		 */
++		.name = "bucka",
++		.id = 42,
++		.of_match = of_match_ptr("bucka"),
++		.regulators_node = of_match_ptr("regulators"),
++		.ops = &s2mpg14_ldo_vsel_ops,
++		.type = REGULATOR_VOLTAGE,
++		.owner = THIS_MODULE,
++		.min_uV = 600000,
++		.uV_step = 12500,
++		.n_voltages = 256,
++		.vsel_reg = S2MPG15_PMIC_BUCKA_OUT,
++		.vsel_mask = GENMASK(7, 0),
++		.enable_reg = S2MPG15_PMIC_BUCKA_CTRL,
++		.enable_mask = GENMASK(7, 6),
++	},
+ };
+ 
+ static int s2mps11_handle_ext_control(struct s2mps11_info *s2mps11,
+diff --git a/include/linux/mfd/samsung/s2mpg14.h b/include/linux/mfd/samsung/s2mpg14.h
+index d2fcdebb3..5e165a8e7 100644
+--- a/include/linux/mfd/samsung/s2mpg14.h
++++ b/include/linux/mfd/samsung/s2mpg14.h
+@@ -23,6 +23,7 @@
+ #define S2MPG14_PMIC_L4M_CTRL		0x2e
+ #define S2MPG14_PMIC_L8M_CTRL		0x32
+ #define S2MPG14_PMIC_L9M_CTRL		0x33
++#define S2MPG14_PMIC_L14M_CTRL		0x38
+ #define S2MPG14_PMIC_L19M_CTRL		0x3d
+ #define S2MPG14_PMIC_L25M_CTRL		0x43
+ #define S2MPG14_PMIC_LDO_CTRL1		0x44
+diff --git a/include/linux/mfd/samsung/s2mpg15.h b/include/linux/mfd/samsung/s2mpg15.h
+index de66ce7f9..cc231ad6e 100644
+--- a/include/linux/mfd/samsung/s2mpg15.h
++++ b/include/linux/mfd/samsung/s2mpg15.h
+@@ -7,6 +7,8 @@
+ #define __LINUX_MFD_S2MPG15_H
+ 
+ #define S2MPG15_COMMON_CHIPID		0x0b
++#define S2MPG15_PMIC_BUCKA_CTRL		0x29
++#define S2MPG15_PMIC_BUCKA_OUT		0x2a
+ #define S2MPG15_PMIC_L5S_CTRL		0x33
+ #define S2MPG15_PMIC_L7S_CTRL		0x35
+ #define S2MPG15_PMIC_L9S_CTRL		0x37

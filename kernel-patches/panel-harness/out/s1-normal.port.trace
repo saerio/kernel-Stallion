@@ -1,3 +1,7 @@
+PWR vddi=1 dly=0
+PWR vci=1 dly=0
+PWR vddd=1 dly=0
+D 11000
 G reset=1
 D 1000
 G reset=0
@@ -123,6 +127,15 @@ W115 28
 D 100000
 W116 10
 D 120000
+G reset=0
+PWR vddd=0 dly=0
+PWR vci=0 dly=0
+PWR vddi=0 dly=0
+D 1000
+PWR vddi=1 dly=0
+PWR vci=1 dly=0
+PWR vddd=1 dly=0
+D 11000
 G reset=1
 D 1000
 G reset=0
@@ -196,3 +209,8 @@ W179 28
 D 100000
 W180 10
 D 120000
+G reset=0
+PWR vddd=0 dly=0
+PWR vci=0 dly=0
+PWR vddi=0 dly=0
+D 1000

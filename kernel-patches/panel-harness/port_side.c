@@ -18,6 +18,9 @@ char *saved_command_line = "exynos_drm.panel_name=google-staea.3500a040";
 static struct mipi_dsi_device pw_dsi;
 static struct device pw_dev;
 static struct gpio_desc pw_reset = { .name = "reset", .value = 1 };
+static struct regulator pw_vci = { .name = "vci" };
+static struct regulator pw_vddi = { .name = "vddi" };
+static struct regulator pw_vddd = { .name = "vddd" };
 static struct stallion_panel pw_ctx_store;
 
 struct stallion_panel *pw_setup_staea(void)
@@ -33,6 +36,9 @@ struct stallion_panel *pw_setup_staea(void)
 	ctx->brightness = ctx->desc->default_brightness;
 	ctx->panel_rev = 1U << 12; /* PANEL_REV_MP, san's unit */
 	ctx->reset_gpio = &pw_reset;
+	ctx->vci = &pw_vci;
+	ctx->vddi = &pw_vddi;
+	ctx->vddd = &pw_vddd;
 	ctx->panel.dev = &pw_dev;
 	mutex_lock(&ctx->lock); mutex_unlock(&ctx->lock);
 	return ctx;

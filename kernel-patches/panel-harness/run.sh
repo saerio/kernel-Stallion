@@ -42,5 +42,5 @@ run_diff() {
 }
 
 run_diff s1-normal
-run_diff s2-fail-init 40
+run_diff s2-fail-init 60
 run_diff s3-refuse-reads 0 1
