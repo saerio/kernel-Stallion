@@ -14,10 +14,13 @@ truth for what the images contain is docs/MANIFEST.md.
 - `scripts/build-initramfs.sh` builds the bring-up rescue initramfs
   (static busybox + repo `device/stallion-rescue-init`): all storage
   read-only, USB NCM network + ACM serial console (1d6b:0104, komodo
-  M1 values), kernel panic on setup failure so the bootloader's retry
-  count returns the phone to stock A. This is a bring-up rescue image,
-  NOT the pmaports initramfs (pmbootstrap is future work and needs
-  network access).
+  M1 values), kernel panic on setup failure. Only the panic is
+  implemented: reboot timing relies on the panic=10 our experimental
+  vendor cmdline/DT bootargs add (absent from san's stock unit
+  cmdline), and bootloader slot fallback is an unverified assumption,
+  so this is not a guaranteed recovery path. This is a bring-up
+  rescue image, NOT the pmaports initramfs (pmbootstrap is future
+  work and needs network access).
 - `scripts/verify-images.sh` verifies the set offline (signature,
   hash, rollback index, sizes, gate mark).
 

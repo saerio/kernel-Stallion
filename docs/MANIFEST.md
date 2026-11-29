@@ -86,7 +86,10 @@ the per-phase Image identifiers (see the history table).
   (sha256 `fd3250e4d75033b1730a5dbbbffd037d8e0cc0b65c34864d862925e0f9de5118`,
   nix store path recorded in initramfs.BUILDINFO) + repo
   `device/stallion-rescue-init` (all storage read-only, USB NCM+ACM
-  1d6b:0104, panic-to-slot-A on setup failure).
+  1d6b:0104, kernel panic on setup failure; reboot timing relies on
+  the panic=10 our experimental cmdline/DT bootargs add - absent from
+  san's stock unit cmdline - and stock bootloader slot fallback is an
+  unverified assumption, so this is not a guaranteed recovery path).
 - `initramfs.cpio.lz4` sha256 `26f6588fb02644177619f9071954b9b0ff48f855ca87ff8fe252281850d1b499`.
 - The real Nura/pmaports rootfs+initramfs (pmbootstrap) remains
   future work: pmbootstrap setup and package downloads have not been

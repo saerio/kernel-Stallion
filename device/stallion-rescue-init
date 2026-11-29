@@ -3,9 +3,12 @@
 # stallion first-boot rescue init (Milestone 1 bring-up; NOT the pmaports
 # initramfs). Keeps all UFS storage read-only, offers a USB NCM network
 # (172.16.42.1, telnet shell) and ACM serial console (1d6b:0104, the
-# komodo M1 values), and on setup failure trips a kernel panic so the
-# bootloader's slot retry count returns the phone to stock A (panic=10
-# is on the vendor cmdline). Never mounts or writes any partition.
+# komodo M1 values), and on setup failure trips a kernel panic.
+# Only that panic is implemented: the reboot timing relies on the
+# panic=10 our own experimental vendor cmdline/DT bootargs add (it is
+# NOT present on san's stock unit cmdline), and the stock bootloader's
+# retry-count slot fallback is an unverified assumption. This is not a
+# guaranteed recovery path. Never mounts or writes any partition.
 
 BB=/bin/busybox
 export PATH=/bin

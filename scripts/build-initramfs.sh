@@ -4,8 +4,11 @@
 # a bring-up rescue image, NOT the pmaports initramfs: static busybox +
 # an init that keeps all storage read-only, offers a USB NCM network +
 # ACM serial console (1d6b:0104, the komodo M1 values), and on setup
-# failure trips the kernel panic so the bootloader's slot retry count
-# returns the phone to stock A (panic=10 is on the vendor cmdline).
+# failure trips the kernel panic. Only the panic is implemented:
+# reboot timing relies on the panic=10 our experimental vendor
+# cmdline/DT bootargs add (absent from san's stock unit cmdline) and
+# bootloader slot fallback is an unverified assumption; not a
+# guaranteed recovery path.
 #
 #   STALLION_WORK=... scripts/build-initramfs.sh [busybox-path]
 #
