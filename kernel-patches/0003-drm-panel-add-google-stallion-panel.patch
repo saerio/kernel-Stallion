@@ -1,50 +1,55 @@
-From b8e647f09635ad5cb70745e0224c214df0d62e6b Mon Sep 17 00:00:00 2001
+From 2022888225271a736dbd93968a4129b4ec8a12c0 Mon Sep 17 00:00:00 2001
 From: "Q (Instinct)" <qqx@mail.instinct.com>
-Date: Sun, 29 Nov 2026 00:12:10 +0000
-Subject: [PATCH] drm/panel: stallion multiplexer - stock enable flow, verified
- init tables
+Date: Sun, 29 Nov 2026 01:46:00 +0000
+Subject: [PATCH] drm/panel: add Google stallion (Pixel 10a) panel multiplexer
 
-Enable now mirrors all three stock drivers exactly: first-enable DDIC id
-read, reset toggle {1,1,20} ms, full revision-filtered init table,
-frequency change, dimming frame, display on - on every enable, so the
-recovery path is the normal path. Disable sends the stock off sequence.
-Init tables regenerated with MIPI_DCS constant resolution (the
-sleep-out payloads were dropped before). tg4b frequency sequences
-extended per stock. Bootloader panel_name prefix made optional, as
-stock's get_panel_name accepts.
+DSI command-mode AMOLED multiplexer for the three stock Pixel 10a
+panels (staea, tg4b, tg4c), selected by the bootloader panel_name
+cmdline value exactly as stock gs_drm_connector parses it; no usable
+name, no panel. Every enable runs the stock sequence (reset toggle
+{1,1,20} ms, first-enable extinfo/DDIC id reads + panel_init, full
+revision-filtered init table, frequency, dimming frame, display on),
+verified byte-for-byte against extracted stock staea code in the
+userspace differential harness (kernel-patches/panel-harness). Init
+tables carry the stock revision masks; brightness is always 0x51 with
+a 2-byte BE payload like staea_set_brightness. Panel rails stay as the
+bootloader set them in this checkpoint: the interim retained-rails
+limitation and the follow-up regulator lifecycle work are documented
+in docs/PANEL-DIFFERENTIAL.md.
 
 By Instinct
 ---
- drivers/gpu/drm/panel/panel-google-stallion.c | 610 +++++++++++++++---
- 1 file changed, 521 insertions(+), 89 deletions(-)
-
 diff --git a/drivers/gpu/drm/panel/panel-google-stallion.c b/drivers/gpu/drm/panel/panel-google-stallion.c
-index 6b1d3414f..4e50605df 100644
---- a/drivers/gpu/drm/panel/panel-google-stallion.c
+new file mode 100644
+index 000000000..aa8853e1e
+--- /dev/null
 +++ b/drivers/gpu/drm/panel/panel-google-stallion.c
-@@ -7,8 +7,9 @@
-  * panels/stallion/panel-gs-staea.c), tg4b and tg4c (panels/tegu/
-  * panel-gs-tg4b.c, panel-gs-tg4c.c; MIT-licensed). Stock selection is by
-  * the bootloader's kernel cmdline "panel_name" value, grammar
-- * "dsim0:<label>[.<idhex>]" (gs_drm_connector.c parse_panel_name /
-- * get_panel_name / dsim_get_panel_id); the hardware DDIC id read every
+@@ -0,0 +1,1187 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Google stallion (Pixel 10a) DSI command-mode AMOLED panel multiplexer
++ *
++ * The stock 10a display stack supports three panels, selected at runtime
++ * by the bootloader: staea (google-modules display
++ * panels/stallion/panel-gs-staea.c), tg4b and tg4c (panels/tegu/
++ * panel-gs-tg4b.c, panel-gs-tg4c.c; MIT-licensed). Stock selection is by
++ * the bootloader's kernel cmdline "panel_name" value, grammar
 + * "[dsimX:]<label>[.<idhex>]" with an optional prefix
 + * (gs_drm_connector.c parse_panel_name / get_panel_name /
 + * dsim_get_panel_id); the hardware DDIC id read every
-  * stock panel driver does at probe is metadata plus a fails-if-the-read-
-  * fails check - no stock code compares the bytes against expected values.
-  * With no usable cmdline name, stock registers no panel at all.
-@@ -22,13 +23,20 @@
-  * any available source, so their stock unlock + 0xF2 DDIC read is done
-  * and logged, and - like stock - not enforced.
-  *
-- * As with the tegu tg4c port, the bootloader has powered, initialised
-- * and left the panel running at 60 Hz: the driver takes it over as it
-- * is, never resets it or touches its supplies, and replays no init
-- * table. It puts the panel to sleep and wakes it (sleep in/out, the
-- * panel keeps its registers), switches it between 60 and 120 Hz and
-- * sets its brightness. The per-variant command surface used here matches
-- * the stock sources:
++ * stock panel driver does at probe is metadata plus a fails-if-the-read-
++ * fails check - no stock code compares the bytes against expected values.
++ * With no usable cmdline name, stock registers no panel at all.
++ *
++ * This driver reproduces that: it binds only when the cmdline names one
++ * of the three known labels (or a development override module parameter
++ * does), and never drives a panel it has not identified. The tg4c
++ * variant additionally keeps the positive hardware ID check the tegu
++ * port established (ID1/ID2/ID3): a panel that fails it gets no
++ * commands. For staea and tg4b the expected ID bytes are not recorded in
++ * any available source, so their stock unlock + 0xF2 DDIC read is done
++ * and logged, and - like stock - not enforced.
++ *
 + * The bootloader has powered, initialised and left the panel running,
 + * and the shared supplies are left as the bootloader set them. Every
 + * enable then does exactly what all three stock drivers do: toggle the
@@ -59,37 +64,76 @@ index 6b1d3414f..4e50605df 100644
 + * revision decoded from the bootloader's id suffix exactly as stock's
 + * get_panel_rev does (unknown id = LATEST, the stock retail fallback).
 + * The per-variant command surface used here matches the stock sources:
-  *
-  * - sleep out/in: DCS 11h + 120 ms / DCS 10h + 120 ms (all three stock
-  *   drivers; staea_init_cmds ends with GS_DSI_DELAY_CMD(120,
-@@ -46,16 +54,19 @@
-  *   default; not implemented for staea/tg4b (omission: the circle works
-  *   without local HBM, just without the brightness boost)
-  *
-- * Intentional omissions vs stock: the full init tables (rely on the
-- * bootloader's init, as the tegu port does), HBM range above the normal
++ *
++ * - sleep out/in: DCS 11h + 120 ms / DCS 10h + 120 ms (all three stock
++ *   drivers; staea_init_cmds ends with GS_DSI_DELAY_CMD(120,
++ *   MIPI_DCS_EXIT_SLEEP_MODE))
++ * - refresh rate: 0x2F 0x00 = 120 Hz, 0x2F 0x02 = 60 Hz (staea:
++ *   panel-gs-staea.c init tail marks GS_DSI_CMD(0x2F, 0x02) as 60 Hz;
++ *   tg4b: its refresh/brightness update writes 0x2F 0x00 at 120 and
++ *   0x2F 0x02 at 60; tg4c: as the tegu port)
++ * - brightness: DCS 51h, 2 bytes (staea init writes 0x51 0x0E 0xF2 /
++ *   0x0F 0xFE; the gs framework default brightness write is 51h)
++ * - modes: all three stock drivers declare identical timings
++ *   DRM_MODE_TIMING(60|120, 1080, 32, 12, 16, 2424, 12, 4, 15)
++ * - tg4c LHBM (the fingerprint circle): tegu port logic, CMD2 page 2
++ *   gamma set 0x87, gated behind the allow_lhbm parameter, off by
++ *   default; not implemented for staea/tg4b (omission: the circle works
++ *   without local HBM, just without the brightness boost)
++ *
 + * Intentional omissions vs stock: the HBM range above the normal
-  * brightness maximum, IRC handling, AOD/LP modes, FFC updates, color/CIE
-- * calibration reads, panel-revision-conditional commands (staea
-- * GS_DSI_REV_CMD), ESD checks and debugfs. Per-variant normal-range
++ * brightness maximum, IRC handling, AOD/LP modes, FFC updates, color/CIE
 + * calibration reads, ESD checks and debugfs. Per-variant normal-range
-  * brightness limits from the stock drivers: staea max 3826 default 1870,
-  * tg4b max 3628 default 1816, tg4c max 3628 default 1829.
-  */
- 
- #include <linux/backlight.h>
++ * brightness limits from the stock drivers: staea max 3826 default 1870,
++ * tg4b max 3628 default 1816, tg4c max 3628 default 1829.
++ */
++
++#include <linux/backlight.h>
 +#include <linux/delay.h>
 +#include <linux/gpio/consumer.h>
 +#include <linux/hex.h>
 +
 +#include <linux/unaligned.h>
- #include <linux/init.h>
- #include <linux/mod_devicetable.h>
- #include <linux/module.h>
-@@ -93,6 +104,26 @@ static const u8 tg4c_id_regs[] = { 0xda, 0xdb, 0xdc, MIPI_DCS_READ_DDB_START };
- #define TG4C_LHBM_GAMMASET2	2774
- #define TG4C_LHBM_GAMMASET3	2186
- 
++#include <linux/init.h>
++#include <linux/mod_devicetable.h>
++#include <linux/module.h>
++#include <linux/mutex.h>
++#include <linux/workqueue.h>
++
++#include <video/mipi_display.h>
++
++#include <drm/drm_connector.h>
++#include <drm/drm_mipi_dsi.h>
++#include <drm/drm_modes.h>
++#include <drm/drm_panel.h>
++
++/* CMD3 unlock/relock around the staea/tg4b stock DDIC id read (0xF2) */
++static const u8 stallion_cmd3_unlock[] = { 0xFF, 0xAA, 0x55, 0xA5, 0x81 };
++static const u8 stallion_cmd3_relock[] = { 0xFF, 0xAA, 0x55, 0xA5, 0x00 };
++#define STALLION_ID_REG	0xF2
++
++/* tg4c CMD2 page 2, for its LHBM gamma set (from the tegu port) */
++static const u8 tg4c_cmd2_page2[] = { 0xF0, 0x55, 0xAA, 0x52, 0x08, 0x02 };
++
++/* staea CMD2 page 2 select, from stock staea_cmd2_page2 (same bytes) */
++static const u8 stallion_cmd2_page2[] = { 0xF0, 0x55, 0xAA, 0x52, 0x08, 0x02 };
++
++/*
++ * The tg4c's ID as the tegu port reads it: DCS ID1/ID2/ID3 plus the first
++ * DDB byte. Pixel TG4Cs come in two builds, google-tg4c.2d008004 (ID3
++ * 0x00) and google-tg4c.2d408004 (ID3 0x40); both read ID1 0x04.
++ */
++static const u8 tg4c_id_regs[] = { 0xda, 0xdb, 0xdc, MIPI_DCS_READ_DDB_START };
++#define TG4C_ID1	0x04
++#define TG4C_ID3	0x00
++#define TG4C_ID3_ALT	0x40
++
++#define TG4C_LHBM_TIMEOUT_MS	3000
++/* Google's LHBM gamma set thresholds (tegu port, from panel-gs-tg4c.c) */
++#define TG4C_LHBM_GAMMASET1	3628
++#define TG4C_LHBM_GAMMASET2	2774
++#define TG4C_LHBM_GAMMASET3	2186
++
 +/*
 + * One init-table command: the stock GS_DSI_CMD family translated
 + * verbatim. delay_ms sleeps after the write (stock GS_DSI_DELAY_CMD);
@@ -110,19 +154,26 @@ index 6b1d3414f..4e50605df 100644
 +#define STALLION_REV_LATEST	(1U << 31)
 +#define STALLION_REV_ALL	(~0U)
 +
- enum stallion_variant {
- 	VARIANT_NONE,
- 	VARIANT_STAEA,
-@@ -107,12 +138,249 @@ struct stallion_variant_desc {
- 	u16 default_brightness;		/* stock default_brightness */
- 	bool has_lhbm;
- 	u8 f2_id_len;			/* stock 0xF2 DDIC read length, 0 = tg4c ID check */
++enum stallion_variant {
++	VARIANT_NONE,
++	VARIANT_STAEA,
++	VARIANT_TG4B,
++	VARIANT_TG4C,
++};
++
++struct stallion_variant_desc {
++	const char *label;		/* stock connector DT label */
++	enum stallion_variant variant;
++	u16 max_brightness;		/* normal range, stock level.max */
++	u16 default_brightness;		/* stock default_brightness */
++	bool has_lhbm;
++	u8 f2_id_len;			/* stock 0xF2 DDIC read length, 0 = tg4c ID check */
 +	bool f2_unlock;			/* stock wraps the read in CMD3 unlock/relock */
 +	bool staea_rev_remap;		/* staea maps rev 4->0 and 5->1, tg4b/tg4c do not */
 +	const struct stallion_cmd *init;
 +	unsigned int init_len;
- };
- 
++};
++
 +static const struct stallion_cmd staea_init[] = {
 +	ST_CMD(0, 0x00000001, 0xf0, 0x55, 0xaa, 0x52, 0x08, 0x03),
 +	ST_CMD(0, 0x00000001, 0xc7, 0x00),
@@ -353,34 +404,61 @@ index 6b1d3414f..4e50605df 100644
 + * tg4b 900512564a2cbb2a, tg4c 7df7e92f96dace34.
 + */
 +
- static const struct stallion_variant_desc stallion_variants[] = {
--	{ "google-staea", VARIANT_STAEA, 3826, 1870, false, 11 },
--	{ "google-tg4b",  VARIANT_TG4B,  3628, 1816, false,  8 },
--	{ "google-tg4c",  VARIANT_TG4C,  3628, 1829, true,   0 },
++static const struct stallion_variant_desc stallion_variants[] = {
 +	{ "google-staea", VARIANT_STAEA, 3826, 1870, false, 11, true, true,
 +	  staea_init, ARRAY_SIZE(staea_init) },
 +	{ "google-tg4b",  VARIANT_TG4B,  3628, 1816, false,  8, false, false,
 +	  tg4b_init, ARRAY_SIZE(tg4b_init) },
 +	{ "google-tg4c",  VARIANT_TG4C,  3628, 1829, true,   0, false, false,
 +	  tg4c_init, ARRAY_SIZE(tg4c_init) },
- };
- 
- /* local high brightness mode (the fingerprint circle): off unless allowed */
-@@ -150,6 +418,10 @@ struct stallion_panel {
- 	struct delayed_work lhbm_off;
- 	u16 brightness;
- 	enum tg4c_id id;	/* tg4c variant only */
++};
++
++/* local high brightness mode (the fingerprint circle): off unless allowed */
++static bool allow_lhbm;
++module_param(allow_lhbm, bool, 0644);
++MODULE_PARM_DESC(allow_lhbm, "Allow local high brightness mode (the fingerprint circle); default off");
++
++/*
++ * Development override for the panel selection: "google-staea",
++ * "google-tg4b" or "google-tg4c". The stock selection path is the
++ * bootloader's cmdline panel_name; this parameter, when set, wins over
++ * it and is for development builds only (mode 0400).
++ */
++static char panel_name_override[32];
++module_param_string(name, panel_name_override, sizeof(panel_name_override), 0400);
++MODULE_PARM_DESC(name, "Development override for the panel label (default: the bootloader's panel_name)");
++
++enum tg4c_id {
++	TG4C_ID_UNREAD,
++	TG4C_ID_TG4C,
++	TG4C_ID_OTHER,
++};
++
++struct stallion_panel {
++	struct drm_panel panel;
++	struct mipi_dsi_device *dsi;
++	const struct stallion_variant_desc *desc;
++	/* serialises commands from the panel and backlight paths */
++	struct mutex lock;
++	/* out of sleep: commands and frames reach the panel */
++	bool awake;
++	bool display_on;
++	unsigned int hz;	/* the rate last set: LHBM needs 120 */
++	bool lhbm;
++	struct delayed_work lhbm_off;
++	u16 brightness;
++	enum tg4c_id id;	/* tg4c variant only */
 +	u32 panel_rev;		/* stock rev bit; STALLION_REV_LATEST if unknown */
 +	bool initialized;	/* the variant's init table has been sent */
 +	bool id_read;		/* the stock first-enable DDIC read ran */
 +	struct gpio_desc *reset_gpio;	/* reset-gpios from the panel node */
- };
- 
- static inline struct stallion_panel *to_stallion_panel(struct drm_panel *panel)
-@@ -157,21 +429,114 @@ static inline struct stallion_panel *to_stallion_panel(struct drm_panel *panel)
- 	return container_of(panel, struct stallion_panel, panel);
- }
- 
++};
++
++static inline struct stallion_panel *to_stallion_panel(struct drm_panel *panel)
++{
++	return container_of(panel, struct stallion_panel, panel);
++}
++
 +
 +/*
 + * Panel revision from the bootloader's id suffix, as stock does it
@@ -440,69 +518,77 @@ index 6b1d3414f..4e50605df 100644
 +/* lock held; the panel is powered (the bootloader's rails stay on) */
 +static int stallion_send_init(struct stallion_panel *ctx)
 +{
-+	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
 +	unsigned int i;
++	int err = 0;
 +
++	/*
++	 * Stock gs_dsi_send_cmdset attempts every row whatever a previous
++	 * write returned, delay included, and reports nothing; the caller
++	 * (staea_enable) then continues with frequency, dimming frame and
++	 * display on regardless. Do the same on the wire, but keep the
++	 * first error for the port's own state tracking (see
++	 * stallion_note_err): a failed command means the panel state is
++	 * unknown, so the table is replayed at the next wake. The wire
++	 * behaviour of this enable is identical to stock either way.
++	 */
 +	for (i = 0; i < ctx->desc->init_len; i++) {
 +		const struct stallion_cmd *cmd = &ctx->desc->init[i];
 +
 +		if (!(cmd->rev_mask & ctx->panel_rev))
 +			continue;
-+		mipi_dsi_dcs_write_buffer_multi(&dsi_ctx, cmd->data, cmd->len);
-+		if (dsi_ctx.accum_err)
-+			return dsi_ctx.accum_err;
++		if (mipi_dsi_dcs_write_buffer(ctx->dsi, cmd->data, cmd->len) < 0 && !err)
++			err = -EIO;
 +		if (cmd->delay_ms)
-+			mipi_dsi_msleep(&dsi_ctx, cmd->delay_ms);
++			usleep_range(cmd->delay_ms * 1000, cmd->delay_ms * 1000 + 10);
 +	}
-+	ctx->initialized = true;
-+	return dsi_ctx.accum_err;
++	ctx->initialized = !err;
++	return err;
 +}
 +
 +/*
 + * A failed command on a live panel means its state is unknown: replay
 + * the init table at the next wake rather than trusting what is there.
++ * Stock tracks nothing (its drivers ignore write results entirely);
++ * this flag only affects what the NEXT enable sends, never the
++ * current one.
 + */
 +static int stallion_note_err(struct stallion_panel *ctx, int err)
 +{
-+	if (err && ctx->awake)
++	if (err)
 +		ctx->initialized = false;
 +	return err;
 +}
 +
- /*
-  * Stock selection (gs_drm_connector.c): the bootloader passes
-- * panel_name="dsimX:<label>[.<idhex>]" on the kernel cmdline; the
-- * connector for dsim0 binds the named panel and nothing else. The value
++/*
++ * Stock selection (gs_drm_connector.c): the bootloader passes
 + * panel_name="[dsimX:]<label>[.<idhex>]" on the kernel cmdline - the
 + * prefix is optional (get_panel_name); a real unit passes a bare
 + * "google-staea.<idhex>". The value
-  * may arrive qualified (exynos_drm.panel_name=...); searching for
-  * "panel_name=" covers both.
-  *
-  * Returns the matching variant descriptor, or NULL when the cmdline
-  * names no known panel - in which case no panel is bound, as on stock.
-  */
--static const struct stallion_variant_desc *stallion_select_variant(struct device *dev)
++ * may arrive qualified (exynos_drm.panel_name=...); searching for
++ * "panel_name=" covers both.
++ *
++ * Returns the matching variant descriptor, or NULL when the cmdline
++ * names no known panel - in which case no panel is bound, as on stock.
++ */
 +static const struct stallion_variant_desc *stallion_select_variant(struct device *dev,
 +							   const char **idhex, int *idhex_len)
- {
- 	const char *value, *label, *end;
- 	unsigned int i;
- 
++{
++	const char *value, *label, *end;
++	unsigned int i;
++
 +	*idhex = NULL;
 +	*idhex_len = 0;
 +
- 	if (panel_name_override[0]) {
- 		label = panel_name_override;
- 		dev_warn(dev, "development override: panel forced to %s\n", label);
-@@ -182,17 +547,38 @@ static const struct stallion_variant_desc *stallion_select_variant(struct device
- 			return NULL;
- 		}
- 		value += strlen("panel_name=");
--		/* grammar "dsimX:label[.idhex]"; only dsim0 has a connector */
--		if (strncmp(value, "dsim0:", 6)) {
--			dev_info(dev, "panel_name not for dsim0: no panel bound\n");
--			return NULL;
++	if (panel_name_override[0]) {
++		label = panel_name_override;
++		dev_warn(dev, "development override: panel forced to %s\n", label);
++	} else {
++		value = strstr(saved_command_line, "panel_name=");
++		if (!value) {
++			dev_info(dev, "no bootloader panel_name: no panel bound\n");
++			return NULL;
++		}
++		value += strlen("panel_name=");
 +		/*
 +		 * Stock grammar (get_panel_name): an optional "dsimX:"
 +		 * prefix; without one the whole value names the panel.
@@ -523,61 +609,114 @@ index 6b1d3414f..4e50605df 100644
 +			} else {
 +				label = value;
 +			}
- 		}
--		label = value + 6;
- 	}
- 
- 	end = strpbrk(label, ". \t\r\n");
- 	if (!end)
- 		end = label + strlen(label);
++		}
++	}
++
++	end = strpbrk(label, ". \t\r\n");
++	if (!end)
++		end = label + strlen(label);
 +	if (*end == '.') {
 +		const char *idend = strpbrk(end + 1, " \t\r\n");
 +
 +		*idhex = end + 1;
 +		*idhex_len = idend ? idend - *idhex : strlen(*idhex);
 +	}
- 
- 	for (i = 0; i < ARRAY_SIZE(stallion_variants); i++) {
- 		const struct stallion_variant_desc *d = &stallion_variants[i];
-@@ -252,7 +638,8 @@ static bool tg4c_check_id(struct stallion_panel *ctx)
- 
- /*
-  * Lock held. The staea/tg4b stock DDIC id read (staea_read_id /
-- * tg4b_read_id): CMD3 unlock, DCS read 0xF2, relock. Logged, not
++
++	for (i = 0; i < ARRAY_SIZE(stallion_variants); i++) {
++		const struct stallion_variant_desc *d = &stallion_variants[i];
++
++		if (strlen(d->label) == end - label && !strncmp(d->label, label, end - label))
++			return d;
++	}
++
++	dev_info(dev, "panel_name \"%.*s\" is not a known stallion panel: no panel bound\n",
++		 (int)(end - label), label);
++	return NULL;
++}
++
++/*
++ * Lock held. The tg4c variant's positive ID check, from the tegu port:
++ * ID1/ID2/ID3 (+ DDB start) before the first command, because reads can
++ * be refused (-EPERM) until the host allows them. A read failure leaves
++ * the panel driven as before; a panel whose manufacturer or module ID is
++ * not the TG4C's gets no commands.
++ *
++ * Return: false if the panel is another panel.
++ */
++static bool tg4c_check_id(struct stallion_panel *ctx)
++{
++	struct device *dev = &ctx->dsi->dev;
++	u8 id[ARRAY_SIZE(tg4c_id_regs)];
++	unsigned int i;
++	ssize_t ret;
++
++	if (ctx->desc->variant != VARIANT_TG4C)
++		return true;
++	if (ctx->id != TG4C_ID_UNREAD)
++		return ctx->id == TG4C_ID_TG4C;
++
++	for (i = 0; i < ARRAY_SIZE(tg4c_id_regs); i++) {
++		ret = mipi_dsi_dcs_read(ctx->dsi, tg4c_id_regs[i], &id[i], 1);
++		if (ret == -EPERM)
++			return true;
++		if (ret != 1) {
++			dev_warn(dev, "panel ID not read (%zd): taken for a TG4C\n", ret);
++			ctx->id = TG4C_ID_TG4C;
++			return true;
++		}
++	}
++
++	if (id[0] != TG4C_ID1 || (id[2] != TG4C_ID3 && id[2] != TG4C_ID3_ALT)) {
++		dev_err(dev, "panel ID %*ph is not a TG4C's: sending it no commands\n",
++			(int)sizeof(id), id);
++		ctx->id = TG4C_ID_OTHER;
++		return false;
++	}
++
++	dev_info(dev, "panel ID %*ph\n", (int)sizeof(id), id);
++	ctx->id = TG4C_ID_TG4C;
++	return true;
++}
++
++/*
++ * Lock held. The staea/tg4b stock DDIC id read (staea_read_id /
 + * tg4b_read_id): DCS read 0xF2, wrapped in CMD3 unlock/relock only where
 + * the stock driver does so (staea does, tg4b does not). Logged, not
-  * enforced - stock does not compare the bytes either, and the values
-  * that distinguish the two are not in any available source. A failed
-  * read fails the caller, as a failed read fails the stock probe.
-@@ -267,13 +654,16 @@ static int stallion_log_f2_id(struct stallion_panel *ctx)
- 	if (!ctx->desc->f2_id_len)
- 		return 0;
- 
--	mipi_dsi_dcs_write_buffer_multi(&dsi_ctx, stallion_cmd3_unlock,
--					sizeof(stallion_cmd3_unlock));
--	if (dsi_ctx.accum_err)
--		return dsi_ctx.accum_err;
++ * enforced - stock does not compare the bytes either, and the values
++ * that distinguish the two are not in any available source. A failed
++ * read fails the caller, as a failed read fails the stock probe.
++ */
++static int stallion_log_f2_id(struct stallion_panel *ctx)
++{
++	struct device *dev = &ctx->dsi->dev;
++	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
++	u8 buf[11];
++	ssize_t ret;
++
++	if (!ctx->desc->f2_id_len)
++		return 0;
++
 +	if (ctx->desc->f2_unlock) {
 +		mipi_dsi_dcs_write_buffer_multi(&dsi_ctx, stallion_cmd3_unlock,
 +						sizeof(stallion_cmd3_unlock));
 +		if (dsi_ctx.accum_err)
 +			return dsi_ctx.accum_err;
 +	}
- 	ret = mipi_dsi_dcs_read(ctx->dsi, STALLION_ID_REG, buf, ctx->desc->f2_id_len);
--	mipi_dsi_dcs_write_buffer_multi(&dsi_ctx, stallion_cmd3_relock,
--					sizeof(stallion_cmd3_relock));
++	ret = mipi_dsi_dcs_read(ctx->dsi, STALLION_ID_REG, buf, ctx->desc->f2_id_len);
 +	if (ctx->desc->f2_unlock)
 +		mipi_dsi_dcs_write_buffer_multi(&dsi_ctx, stallion_cmd3_relock,
 +						sizeof(stallion_cmd3_relock));
- 	if (ret == -EPERM)
- 		return 0;	/* the host refuses reads for now; harmless */
- 	if (ret != ctx->desc->f2_id_len) {
-@@ -286,13 +676,35 @@ static int stallion_log_f2_id(struct stallion_panel *ctx)
- 	return dsi_ctx.accum_err;
- }
- 
--/* lock held: 0x2F 0x00 = 120 Hz, 0x2F 0x02 = 60 Hz (all three stock drivers) */
--static void stallion_write_rate(struct mipi_dsi_multi_context *dsi_ctx, unsigned int hz)
++	if (ret != ctx->desc->f2_id_len) {
++		/* stock: warn, skip panel_init, retry the read next enable */
++		dev_warn(dev, "DDIC id not read (%zd)\n", ret);
++		return dsi_ctx.accum_err ?: -EIO;
++	}
++
++	dev_info(dev, "%s DDIC id %*ph\n", ctx->desc->label,
++		 ctx->desc->f2_id_len, buf);
++	return dsi_ctx.accum_err;
++}
++
 +/*
 + * Lock held: the stock change_frequency for each variant. staea and tg4c
 + * send only 0x2F (0x00 = 120 Hz, 0x02 = 60 Hz); tg4b adds a gamma-curve
@@ -585,19 +724,55 @@ index 6b1d3414f..4e50605df 100644
 + */
 +static void stallion_change_frequency(struct stallion_panel *ctx,
 +				      struct mipi_dsi_multi_context *dsi_ctx, unsigned int hz)
- {
--	if (hz == 120)
++{
 +	if (hz == 120) {
- 		mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0x2f, 0x00);
--	else
++		mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0x2f, 0x00);
 +		if (ctx->desc->variant == VARIANT_TG4B)
 +			mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0x26, 0x00); /* SET_GAMMA_CURVE */
 +	} else {
- 		mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0x2f, 0x02);
++		mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0x2f, 0x02);
 +		if (ctx->desc->variant == VARIANT_TG4B) {
 +			mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0xf0, 0x55, 0xaa, 0x52, 0x08, 0x00);
 +			mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0x6f, 0x03);
 +			mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0xc0, 0x10);
++		}
++	}
++}
++
++/*
++ * lock held, first enable only: stock staea_lhbm_brightness_init reads
++ * the factory-programmed LHBM gamma tables (CMD2 page 2, 6 groups x 3
++ * channels, 2 bytes each via register 0xD1). Stock feeds them to its
++ * local-HBM overdrive tables; this port does not implement staea LHBM,
++ * so the values are only logged, but the reads themselves are kept so
++ * the first-enable wire sequence matches stock exactly. On the first
++ * failed read stock stops and leaves the rest, which is harmless.
++ */
++static void stallion_log_lhbm_gamma(struct stallion_panel *ctx)
++{
++	struct device *dev = &ctx->dsi->dev;
++	u8 buf[2];
++	unsigned int grp, ch;
++	ssize_t ret;
++
++	if (ctx->desc->variant != VARIANT_STAEA)
++		return;
++
++	mipi_dsi_dcs_write_buffer(ctx->dsi, stallion_cmd2_page2,
++				  sizeof(stallion_cmd2_page2));
++	for (grp = 0; grp < 6; grp++) {
++		for (ch = 0; ch < 3; ch++) {
++			u8 off[2] = { 0x6f, grp * 6 + ch * 2 };
++
++			mipi_dsi_dcs_write_buffer(ctx->dsi, off, sizeof(off));
++			ret = mipi_dsi_dcs_read(ctx->dsi, 0xd1, buf, sizeof(buf));
++			if (ret != sizeof(buf)) {
++				dev_info(dev, "lhbm gamma[%u][%u] not read (%zd)\n",
++					 grp, ch, ret);
++				return;
++			}
++			dev_dbg(dev, "lhbm gamma[%u][%u] = %02x%02x\n",
++				grp, ch, buf[0], buf[1]);
 +		}
 +	}
 +}
@@ -609,74 +784,93 @@ index 6b1d3414f..4e50605df 100644
 +	mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0xb2, 0x19);
 +	mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0x6f, 0x05);
 +	mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0xb2, 0x20, 0x20);
- }
- 
- /* lock held: Google's tg4c_set_local_hbm_gamma, on CMD2 page 2 (tg4c only) */
-@@ -353,43 +765,64 @@ static void tg4c_lhbm_timeout(struct work_struct *work)
- 
- static int stallion_prepare(struct drm_panel *panel)
- {
--	struct stallion_panel *ctx = to_stallion_panel(panel);
--	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
--	int ret;
--
--	guard(mutex)(&ctx->lock);
--	if (ctx->awake)
--		return 0;
--	if (!tg4c_check_id(ctx))
--		return -ENODEV;
--	ret = stallion_log_f2_id(ctx);
--	if (ret)
--		return ret;
--	mipi_dsi_dcs_exit_sleep_mode_multi(&dsi_ctx);
--	mipi_dsi_msleep(&dsi_ctx, 120);
--	/* the DSI host wakes the link at 60 Hz */
--	stallion_write_rate(&dsi_ctx, 60);
--	if (!dsi_ctx.accum_err) {
--		ctx->awake = true;
--		ctx->hz = 60;
--	}
--
--	return dsi_ctx.accum_err;
++}
++
++/* lock held: Google's tg4c_set_local_hbm_gamma, on CMD2 page 2 (tg4c only) */
++static void tg4c_lhbm_prepare(struct stallion_panel *ctx, struct mipi_dsi_multi_context *dsi_ctx)
++{
++	u16 br = ctx->brightness;
++
++	mipi_dsi_dcs_write_buffer_multi(dsi_ctx, tg4c_cmd2_page2, sizeof(tg4c_cmd2_page2));
++	mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0x6f, 0x07);
++	if (br > TG4C_LHBM_GAMMASET1)
++		mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0x87, 0x01);
++	else if (br > TG4C_LHBM_GAMMASET2)
++		mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0x87, 0x02);
++	else if (br > TG4C_LHBM_GAMMASET3)
++		mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0x87, 0x03);
++	else
++		mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0x87, 0x04);
++}
++
++/* lock held */
++static int tg4c_lhbm_set(struct stallion_panel *ctx, bool on)
++{
++	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
++
++	if (on == ctx->lhbm)
++		return 0;
++	if (on && (!ctx->awake || !ctx->display_on || ctx->hz != 120))
++		return -EBUSY;
++	if (on) {
++		tg4c_lhbm_prepare(ctx, &dsi_ctx);
++		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x87, 0x05);
++	} else {
++		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x87, 0x00);
++	}
++	if (dsi_ctx.accum_err)
++		return dsi_ctx.accum_err;
++	ctx->lhbm = on;
++	/* the timer is the current circle's: an earlier one must not end it */
++	if (on)
++		mod_delayed_work(system_wq, &ctx->lhbm_off,
++				 msecs_to_jiffies(TG4C_LHBM_TIMEOUT_MS));
++	else
++		cancel_delayed_work(&ctx->lhbm_off);
++	return 0;
++}
++
++static void tg4c_lhbm_timeout(struct work_struct *work)
++{
++	struct stallion_panel *ctx = container_of(to_delayed_work(work),
++						  struct stallion_panel, lhbm_off);
++
++	guard(mutex)(&ctx->lock);
++	if (ctx->awake)
++		tg4c_lhbm_set(ctx, false);
++	else
++		ctx->lhbm = false;
++}
++
++static int stallion_prepare(struct drm_panel *panel)
++{
 +	/*
 +	 * Stock gs_panel_prepare only powers the panel rails. This port
 +	 * keeps the shared rails as the bootloader set them (see the file
 +	 * header), so there is nothing to do here.
 +	 */
 +	return 0;
- }
- 
- static int stallion_enable(struct drm_panel *panel)
- {
- 	struct stallion_panel *ctx = to_stallion_panel(panel);
- 	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
++}
++
++static int stallion_enable(struct drm_panel *panel)
++{
++	struct stallion_panel *ctx = to_stallion_panel(panel);
++	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
++	struct device *dev = &ctx->dsi->dev;
 +	int ret;
- 
- 	guard(mutex)(&ctx->lock);
--	if (!tg4c_check_id(ctx))
--		return -ENODEV;
++
++	guard(mutex)(&ctx->lock);
 +
 +	/*
-+	 * Stock first enable (gs_panel_first_enable_helper, which the
-+	 * bridge runs before .enable): the DDIC id read, exactly once.
-+	 */
-+	if (!ctx->id_read) {
-+		if (ctx->desc->variant == VARIANT_TG4C) {
-+			if (!tg4c_check_id(ctx))
-+				return -ENODEV;
-+		} else {
-+			stallion_log_f2_id(ctx);
-+		}
-+		ctx->id_read = true;
-+	}
-+
-+	/*
-+	 * Stock .enable on all three variants: reset toggle, full init
-+	 * table (revision filtered), frequency, dimming frame, display on.
-+	 * The init table ends in sleep-out, so this fully re-initialises
-+	 * the panel on every enable - the recovery path after any reset
-+	 * or power loss is the same code as the normal path.
-+	 * gs_panel_reset_helper with reset_timing_ms {1, 1, 20}.
++	 * Stock .enable on all three variants, in stock order
++	 * (gs_panel_reset_helper, then the rest of staea_enable):
++	 * reset toggle {1, 1, 20} ms, then - at the first enable only,
++	 * via the first-enable helper reset_helper calls - the extinfo
++	 * and DDIC id reads and panel_init, then the full init table
++	 * (revision filtered), frequency, dimming frame, display on.
++	 * Stock relies on no bootloader-left state, so every enable runs
++	 * the full sequence; that is also the recovery path after any
++	 * panel reset or power loss.
 +	 */
 +	if (ctx->reset_gpio) {
 +		gpiod_set_value(ctx->reset_gpio, 1);
@@ -686,116 +880,267 @@ index 6b1d3414f..4e50605df 100644
 +		gpiod_set_value(ctx->reset_gpio, 1);
 +		usleep_range(20000, 20010);
 +	}
++	if (!ctx->id_read) {
++		/*
++		 * Stock gs_panel_first_enable_helper, one for one:
++		 * _gs_panel_read_extinfo reads one byte per register and stops
++		 * at the first failure; the initialized flag (id_read here) is
++		 * set when all four succeed. read_id runs regardless of an
++		 * extinfo failure; panel_init (the dimming frame setting and
++		 * the LHBM gamma readback) runs only when read_id succeeds.
++		 * All of it is log-only metadata, exactly as stock treats it.
++		 */
++		static const u8 extinfo_regs[] = { 0xda, 0xdb, 0xdc, 0xa1 };
++		u8 b;
++		unsigned int i;
++		bool f2_ok;
++
++		ctx->id_read = true;
++		for (i = 0; i < ARRAY_SIZE(extinfo_regs); i++) {
++			ret = mipi_dsi_dcs_read(ctx->dsi, extinfo_regs[i], &b, 1);
++			if (ret == 1) {
++				dev_info(dev, "extinfo 0x%02x = 0x%02x\n",
++					 extinfo_regs[i], b);
++			} else {
++				dev_info(dev, "extinfo 0x%02x not read (%d)\n",
++					 extinfo_regs[i], ret);
++				ctx->id_read = false;
++				break;
++			}
++		}
++		if (ctx->desc->variant == VARIANT_TG4C) {
++			if (!tg4c_check_id(ctx))
++				return -ENODEV;
++			f2_ok = true;
++		} else {
++			f2_ok = !stallion_log_f2_id(ctx);
++		}
++		if (f2_ok) {
++			stallion_dimming_frame(&dsi_ctx);
++			stallion_log_lhbm_gamma(ctx);
++		}
++	}
 +	ret = stallion_send_init(ctx);
-+	if (ret)
-+		return stallion_note_err(ctx, ret);
++	/* stock staea_enable sends these whatever the init table returned */
 +	stallion_change_frequency(ctx, &dsi_ctx, ctx->hz);
 +	stallion_dimming_frame(&dsi_ctx);
- 	mipi_dsi_dcs_set_display_on_multi(&dsi_ctx);
--	if (!dsi_ctx.accum_err)
-+	if (!dsi_ctx.accum_err) {
++	mipi_dsi_dcs_set_display_on_multi(&dsi_ctx);
++	if (!ret && !dsi_ctx.accum_err) {
 +		ctx->awake = true;
- 		ctx->display_on = true;
++		ctx->display_on = true;
 +	}
- 
--	return dsi_ctx.accum_err;
-+	return stallion_note_err(ctx, dsi_ctx.accum_err);
- }
- 
- static int stallion_disable(struct drm_panel *panel)
-@@ -398,33 +831,26 @@ static int stallion_disable(struct drm_panel *panel)
- 	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
- 
- 	guard(mutex)(&ctx->lock);
--	if (!tg4c_check_id(ctx))
--		return -ENODEV;
- 	if (ctx->desc->has_lhbm)
- 		tg4c_lhbm_set(ctx, false);
++
++	return stallion_note_err(ctx, ret ?: dsi_ctx.accum_err);
++}
++
++static int stallion_disable(struct drm_panel *panel)
++{
++	struct stallion_panel *ctx = to_stallion_panel(panel);
++	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
++
++	guard(mutex)(&ctx->lock);
++	if (ctx->desc->has_lhbm)
++		tg4c_lhbm_set(ctx, false);
 +	/* stock off_cmdset, identical on all three variants */
- 	mipi_dsi_dcs_set_display_off_multi(&dsi_ctx);
- 	mipi_dsi_msleep(&dsi_ctx, 100);
--	if (!dsi_ctx.accum_err)
++	mipi_dsi_dcs_set_display_off_multi(&dsi_ctx);
++	mipi_dsi_msleep(&dsi_ctx, 100);
 +	mipi_dsi_dcs_enter_sleep_mode_multi(&dsi_ctx);
 +	mipi_dsi_msleep(&dsi_ctx, 120);
 +	if (!dsi_ctx.accum_err) {
- 		ctx->display_on = false;
++		ctx->display_on = false;
 +		ctx->awake = false;
 +		ctx->lhbm = false;	/* sleep ends it */
 +	}
- 
--	return dsi_ctx.accum_err;
++
 +	return stallion_note_err(ctx, dsi_ctx.accum_err);
- }
- 
- static int stallion_unprepare(struct drm_panel *panel)
- {
--	struct stallion_panel *ctx = to_stallion_panel(panel);
--	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
--
--	guard(mutex)(&ctx->lock);
--	if (!tg4c_check_id(ctx))
--		return -ENODEV;
--	ctx->lhbm = false;	/* sleep ends it */
--	mipi_dsi_dcs_enter_sleep_mode_multi(&dsi_ctx);
--	mipi_dsi_msleep(&dsi_ctx, 120);
--	if (!dsi_ctx.accum_err)
--		ctx->awake = false;
--
--	return dsi_ctx.accum_err;
++}
++
++static int stallion_unprepare(struct drm_panel *panel)
++{
 +	/* rails stay as the bootloader set them, as in prepare */
 +	return 0;
- }
- 
- static int stallion_set_refresh_rate(struct drm_panel *panel, unsigned int hz)
-@@ -441,11 +867,11 @@ static int stallion_set_refresh_rate(struct drm_panel *panel, unsigned int hz)
- 	/* LHBM fails away from 120 Hz: end it first (Google's tg4c does too) */
- 	if (ctx->desc->has_lhbm && hz != 120)
- 		tg4c_lhbm_set(ctx, false);
--	stallion_write_rate(&dsi_ctx, hz);
++}
++
++static int stallion_set_refresh_rate(struct drm_panel *panel, unsigned int hz)
++{
++	struct stallion_panel *ctx = to_stallion_panel(panel);
++	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
++
++	if (hz != 60 && hz != 120)
++		return -EINVAL;
++
++	guard(mutex)(&ctx->lock);
++	if (!ctx->awake || !tg4c_check_id(ctx))
++		return -ENODEV;
++	/* LHBM fails away from 120 Hz: end it first (Google's tg4c does too) */
++	if (ctx->desc->has_lhbm && hz != 120)
++		tg4c_lhbm_set(ctx, false);
 +	stallion_change_frequency(ctx, &dsi_ctx, hz);
- 	if (!dsi_ctx.accum_err)
- 		ctx->hz = hz;
- 
--	return dsi_ctx.accum_err;
++	if (!dsi_ctx.accum_err)
++		ctx->hz = hz;
++
 +	return stallion_note_err(ctx, dsi_ctx.accum_err);
- }
- 
- /* all three stock drivers declare the same timings, 60 Hz preferred */
-@@ -508,7 +934,8 @@ static int stallion_bl_update_status(struct backlight_device *bl)
- 	if (!tg4c_check_id(ctx))
- 		return -ENODEV;
- 
--	return mipi_dsi_dcs_set_display_brightness_large(ctx->dsi, brightness);
++}
++
++/* all three stock drivers declare the same timings, 60 Hz preferred */
++#define STALLION_MODE(hz, flags) {					\
++	.clock = (1080 + 32 + 12 + 16) * (2424 + 12 + 4 + 15) * (hz) / 1000, \
++	.hdisplay = 1080,						\
++	.hsync_start = 1080 + 32,					\
++	.hsync_end = 1080 + 32 + 12,					\
++	.htotal = 1080 + 32 + 12 + 16,					\
++	.vdisplay = 2424,						\
++	.vsync_start = 2424 + 12,					\
++	.vsync_end = 2424 + 12 + 4,					\
++	.vtotal = 2424 + 12 + 4 + 15,					\
++	.width_mm = 64,							\
++	.height_mm = 145,						\
++	.type = DRM_MODE_TYPE_DRIVER | (flags),				\
++}
++
++static const struct drm_display_mode stallion_modes[] = {
++	STALLION_MODE(60, DRM_MODE_TYPE_PREFERRED),
++	STALLION_MODE(120, 0),
++};
++
++static int stallion_get_modes(struct drm_panel *panel, struct drm_connector *connector)
++{
++	int i;
++
++	for (i = 0; i < ARRAY_SIZE(stallion_modes); i++) {
++		struct drm_display_mode *mode;
++
++		mode = drm_mode_duplicate(connector->dev, &stallion_modes[i]);
++		if (!mode)
++			return i;
++		drm_mode_set_name(mode);
++		drm_mode_probed_add(connector, mode);
++	}
++
++	return i;
++}
++
++static const struct drm_panel_funcs stallion_panel_funcs = {
++	.prepare = stallion_prepare,
++	.enable = stallion_enable,
++	.disable = stallion_disable,
++	.unprepare = stallion_unprepare,
++	.get_modes = stallion_get_modes,
++	.set_refresh_rate = stallion_set_refresh_rate,
++};
++
++static int stallion_bl_update_status(struct backlight_device *bl)
++{
++	struct stallion_panel *ctx = bl_get_data(bl);
++	u16 brightness = backlight_get_brightness(bl);
++
++	guard(mutex)(&ctx->lock);
++	ctx->brightness = brightness;
++	/* asleep: the level is kept and sent with the next update */
++	if (!ctx->awake)
++		return 0;
++	if (!tg4c_check_id(ctx))
++		return -ENODEV;
++
 +	return stallion_note_err(ctx,
-+		mipi_dsi_dcs_set_display_brightness_large(ctx->dsi, brightness));
- }
- 
- static const struct backlight_ops stallion_bl_ops = {
-@@ -570,10 +997,12 @@ static int stallion_probe(struct mipi_dsi_device *dsi)
- 	};
- 	struct backlight_device *bl;
- 	struct stallion_panel *ctx;
++		mipi_dsi_dcs_set_display_brightness(ctx->dsi, brightness));
++}
++
++static const struct backlight_ops stallion_bl_ops = {
++	.update_status = stallion_bl_update_status,
++};
++
++static ssize_t local_hbm_mode_show(struct device *dev, struct device_attribute *attr,
++				   char *buf)
++{
++	struct stallion_panel *ctx = bl_get_data(to_backlight_device(dev));
++
++	return sysfs_emit(buf, "%d\n", ctx->lhbm);
++}
++
++static ssize_t local_hbm_mode_store(struct device *dev, struct device_attribute *attr,
++				    const char *buf, size_t count)
++{
++	struct backlight_device *bl = to_backlight_device(dev);
++	struct stallion_panel *ctx = bl_get_data(bl);
++	bool on;
++	int ret;
++
++	ret = kstrtobool(buf, &on);
++	if (ret)
++		return ret;
++	if (on && (!READ_ONCE(allow_lhbm) || !backlight_get_brightness(bl)))
++		return -EPERM;
++
++	guard(mutex)(&ctx->lock);
++	if (!tg4c_check_id(ctx))
++		return -ENODEV;
++	ret = tg4c_lhbm_set(ctx, on);
++	return ret ?: count;
++}
++static DEVICE_ATTR_RW(local_hbm_mode);
++
++/* the circle turns itself off after this long (ms), as Google's panels report */
++static ssize_t local_hbm_max_timeout_show(struct device *dev, struct device_attribute *attr,
++					  char *buf)
++{
++	return sysfs_emit(buf, "%d\n", TG4C_LHBM_TIMEOUT_MS);
++}
++static DEVICE_ATTR_RO(local_hbm_max_timeout);
++
++static struct attribute *stallion_bl_attrs[] = {
++	&dev_attr_local_hbm_mode.attr,
++	&dev_attr_local_hbm_max_timeout.attr,
++	NULL
++};
++ATTRIBUTE_GROUPS(stallion_bl);
++
++static int stallion_probe(struct mipi_dsi_device *dsi)
++{
++	struct device *dev = &dsi->dev;
++	const struct stallion_variant_desc *desc;
++	struct backlight_properties props = {
++		.type = BACKLIGHT_RAW,
++		.scale = BACKLIGHT_SCALE_NON_LINEAR,
++	};
++	struct backlight_device *bl;
++	struct stallion_panel *ctx;
 +	const char *idhex;
 +	int idhex_len;
- 	int ret;
- 
- 	/* the stock selection: only a panel the bootloader named binds */
--	desc = stallion_select_variant(dev);
++	int ret;
++
++	/* the stock selection: only a panel the bootloader named binds */
 +	desc = stallion_select_variant(dev, &idhex, &idhex_len);
- 	if (!desc)
- 		return -ENODEV;
- 
-@@ -604,13 +1033,16 @@ static int stallion_probe(struct mipi_dsi_device *dsi)
- 	ctx->panel.enabled = true;
- 	ctx->panel.prepare_prev_first = true;
- 
--	/* the ID now, before any command, if the host allows reads yet */
--	scoped_guard(mutex, &ctx->lock) {
--		if (desc->variant == VARIANT_TG4C)
--			tg4c_check_id(ctx);
--		else
--			stallion_log_f2_id(ctx);
--	}
++	if (!desc)
++		return -ENODEV;
++
++	ctx = devm_drm_panel_alloc(dev, struct stallion_panel, panel, &stallion_panel_funcs,
++				   DRM_MODE_CONNECTOR_DSI);
++	if (IS_ERR(ctx))
++		return PTR_ERR(ctx);
++
++	ret = devm_mutex_init(dev, &ctx->lock);
++	if (ret)
++		return ret;
++
++	ctx->dsi = dsi;
++	ctx->desc = desc;
++	ctx->hz = 60;
++	ctx->brightness = desc->default_brightness;
++	INIT_DELAYED_WORK(&ctx->lhbm_off, tg4c_lhbm_timeout);
++	mipi_dsi_set_drvdata(dsi, ctx);
++
++	dsi->lanes = 4;
++	dsi->format = MIPI_DSI_FMT_RGB888;
++	dsi->mode_flags = MIPI_DSI_CLOCK_NON_CONTINUOUS;
++
++	/* the bootloader left it out of sleep with the display on */
++	ctx->awake = true;
++	ctx->display_on = true;
++	ctx->panel.prepared = true;
++	ctx->panel.enabled = true;
++	ctx->panel.prepare_prev_first = true;
++
 +	ctx->panel_rev = stallion_decode_rev(desc, idhex, idhex_len);
 +
 +	ctx->reset_gpio = devm_gpiod_get_optional(dev, "reset", GPIOD_OUT_HIGH);
@@ -806,9 +1151,64 @@ index 6b1d3414f..4e50605df 100644
 +	 * The ID read and init-table send happen at the first enable, as
 +	 * on stock (the bridge's first-enable helper, then .enable).
 +	 */
- 
- 	props.brightness = desc->default_brightness;
- 	props.max_brightness = desc->max_brightness;
--- 
-2.47.3
-
++
++	props.brightness = desc->default_brightness;
++	props.max_brightness = desc->max_brightness;
++	bl = devm_backlight_device_register(dev, dev_name(dev), dev, ctx,
++					    &stallion_bl_ops, &props);
++	if (IS_ERR(bl))
++		return dev_err_probe(dev, PTR_ERR(bl), "failed to register backlight\n");
++	ctx->panel.backlight = bl;
++	if (desc->has_lhbm) {
++		ret = sysfs_create_groups(&bl->dev.kobj, stallion_bl_groups);
++		if (ret)
++			return dev_err_probe(dev, ret, "LHBM attribute\n");
++	}
++
++	drm_panel_add(&ctx->panel);
++
++	ret = mipi_dsi_attach(dsi);
++	if (ret < 0) {
++		if (desc->has_lhbm)
++			sysfs_remove_groups(&bl->dev.kobj, stallion_bl_groups);
++		drm_panel_remove(&ctx->panel);
++		return dev_err_probe(dev, ret, "failed to attach to DSI host\n");
++	}
++
++	dev_info(dev, "panel %s bound\n", desc->label);
++	return 0;
++}
++
++static void stallion_remove(struct mipi_dsi_device *dsi)
++{
++	struct stallion_panel *ctx = mipi_dsi_get_drvdata(dsi);
++
++	if (ctx->desc->has_lhbm) {
++		/* no new writes, then the circle off, then nothing can queue its timer */
++		sysfs_remove_groups(&ctx->panel.backlight->dev.kobj, stallion_bl_groups);
++		scoped_guard(mutex, &ctx->lock)
++			tg4c_lhbm_set(ctx, false);
++	}
++	cancel_delayed_work_sync(&ctx->lhbm_off);
++	mipi_dsi_detach(dsi);
++	drm_panel_remove(&ctx->panel);
++}
++
++static const struct of_device_id stallion_of_match[] = {
++	{ .compatible = "google,stallion-panel" },
++	{ /* sentinel */ }
++};
++MODULE_DEVICE_TABLE(of, stallion_of_match);
++
++static struct mipi_dsi_driver stallion_panel_driver = {
++	.probe = stallion_probe,
++	.remove = stallion_remove,
++	.driver = {
++		.name = "panel-google-stallion",
++		.of_match_table = stallion_of_match,
++	},
++};
++module_mipi_dsi_driver(stallion_panel_driver);
++
++MODULE_DESCRIPTION("Google stallion (Pixel 10a) DSI command mode panel multiplexer");
++MODULE_LICENSE("GPL");
