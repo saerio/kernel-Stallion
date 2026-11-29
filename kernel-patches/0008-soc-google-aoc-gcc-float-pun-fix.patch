@@ -1,0 +1,13 @@
+diff --git a/drivers/soc/google/aoc/alsa/aoc_alsa_hw.c b/drivers/soc/google/aoc/alsa/aoc_alsa_hw.c
+index 82097dfd1..ca0e51a9c 100644
+--- a/drivers/soc/google/aoc/alsa/aoc_alsa_hw.c
++++ b/drivers/soc/google/aoc/alsa/aoc_alsa_hw.c
+@@ -776,7 +776,7 @@ int aoc_sidetone_eq_set(struct aoc_chip *chip, int biquad_idx, long *val)
+ 	cmd.stage_num = biquad_idx;
+ 	for (i = 0; i < n_params; i++) {
+ 		tmp = (uint32_t)val[i];
+-		cmd.coeffs[i] = *(float *)(&tmp);
++		memcpy(&cmd.coeffs[i], &tmp, sizeof(tmp)); /* gcc: -mgeneral-regs-only forbids float type-pun */
+ 	}
+ 	err = aoc_audio_control(CMD_OUTPUT_CHANNEL, (uint8_t *)&cmd, sizeof(cmd), (uint8_t *)&cmd,
+ 				chip);
