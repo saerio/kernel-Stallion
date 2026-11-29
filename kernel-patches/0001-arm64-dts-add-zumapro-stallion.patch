@@ -16,12 +16,31 @@ index 1a6b32284..f513acc96 100644
  DTC_FLAGS_zumapro-komodo += -@
 +DTC_FLAGS_zumapro-stallion += -@
  DTC_FLAGS_zumapro-tegu += -@
+diff --git a/arch/arm64/boot/dts/exynos/google/zuma-pinctrl.dtsi b/arch/arm64/boot/dts/exynos/google/zuma-pinctrl.dtsi
+index cb9a1349a..63614b71c 100644
+--- a/arch/arm64/boot/dts/exynos/google/zuma-pinctrl.dtsi
++++ b/arch/arm64/boot/dts/exynos/google/zuma-pinctrl.dtsi
+@@ -590,6 +590,14 @@ hsi2c9_bus: hsi2c9-bus-pins {
+ 		samsung,pin-drv = <GS101_PIN_DRV_2_5_MA>;
+ 	};
+ 
++	/* USI10, the HL7132 charge pump's bus: gpp20-0/1, no pull as in stock. */
++	hsi2c10_bus: hsi2c10-bus-pins {
++		samsung,pins = "gpp20-0", "gpp20-1";
++		samsung,pin-function = <GS101_PIN_FUNC_2>;
++		samsung,pin-pud = <GS101_PIN_PULL_NONE>;
++		samsung,pin-drv = <GS101_PIN_DRV_2_5_MA>;
++	};
++
+ 	/*
+ 	 * USI11, the battery bus: stock's board file moves it to gpp21-0/1 and
+ 	 * sets no pull, then zuma-typec.dtsi, applied after it, sets the
 diff --git a/arch/arm64/boot/dts/exynos/google/zumapro-stallion.dts b/arch/arm64/boot/dts/exynos/google/zumapro-stallion.dts
 new file mode 100644
-index 000000000..0084c454a
+index 000000000..199d6b390
 --- /dev/null
 +++ b/arch/arm64/boot/dts/exynos/google/zumapro-stallion.dts
-@@ -0,0 +1,1108 @@
+@@ -0,0 +1,1143 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * Google Pixel 10a (stallion): first-light board file.
@@ -658,20 +677,55 @@ index 000000000..0084c454a
 +	};
 +
 +	/*
-+	 * Charging: max77779 buck main-charger enabled, same deliberately
-+	 * minimal driver story as tegu. The chip runs under its factory
-+	 * OTP defaults; the mainline driver only reports status and can
-+	 * inhibit charging, and consumes no profile tables. Stock
-+	 * additionally applies google_bms profiles (zuma-stallion-
-+	 * battery.dtsi: 5000 mAh, cv/temp/CC tables) and fast-charges
-+	 * through an HL7132 charge pump behind google_cpm/PPS; none of
-+	 * that is ported here (docs/CHARGING.md has the full stock
-+	 * wiring). The fuel gauge above is read-only. The TCPC's sink is
-+	 * limited to 5 V / 3 A as on tegu.
++	 * Charging: max77779 buck main-charger present but GATED OFF.
++	 * The minimal mainline driver runs the chip on factory OTP
++	 * defaults and consumes no profile tables; whether that covers
++	 * stock's protections (thermistor/JEITA, current/voltage limits,
++	 * watchdog/fault shutdown, battery-defend) is under analysis in
++	 * docs/CHARGING.md - until that verifies, charging stays disabled
++	 * in any runnable release. Stock additionally applies google_bms
++	 * profiles (zuma-stallion-battery.dtsi: 5000 mAh, cv/temp/CC
++	 * tables) and fast-charges through an HL7132 charge pump behind
++	 * google_cpm/PPS; none of that is ported yet (full stock wiring
++	 * in docs/CHARGING.md). The fuel gauge above is read-only. The
++	 * TCPC's sink is limited to 5 V / 3 A as on tegu.
 +	 */
 +	charger: charger@69 {
 +		compatible = "maxim,max77779-charger";
 +		reg = <0x69>;
++		status = "disabled";
++	};
++};
++
++/* The HL7132 charge pump's bus (stock: zuma-stallion-charging.dtsi). */
++&hsi2c10 {
++	clock-frequency = <400000>;
++	pinctrl-names = "default";
++	pinctrl-0 = <&hsi2c10_bus>;
++	status = "okay";
++
++	/*
++	 * HL7132 switched-cap charge pump, stock's fast-charge leg
++	 * ("dc-mains" behind google_cpm/PPS). The ported driver (patch
++	 * 0004) runs the stock hardware init sequence, programs the
++	 * static limits below, exposes read-only VBAT/IIN telemetry,
++	 * and gates the pump behind a charge-behaviour control that
++	 * defaults to inhibit: the pump stays off without an explicit
++	 * userspace opt-in, and this node stays disabled in runnable
++	 * releases (docs/CHARGING.md). Stock wiring not present in
++	 * this tree: irq via max77779_sgpio pin 6, the google_cpm
++	 * reference, usb-port-tz. Stock NTC threshold is 0 (disabled).
++	 * hl7132,input-itopoff is stock data the driver does not
++	 * consume (no topoff state machine). No PPS/PD negotiation.
++	 */
++	hl7132: hl7132@5e {
++		compatible = "hl,hl7132";
++		reg = <0x5e>;
++		hl7132,psy_name = "dc-mains";
++		hl7132,vbat_reg-voltage = <4600000>;
++		hl7132,input-itopoff = <500000>;
++		hl7132,switching-frequency = <3>;
++		status = "disabled";
 +	};
 +};
 +

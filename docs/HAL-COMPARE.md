@@ -171,7 +171,7 @@ strings identical).
 | Modem | (1) reconcile stock s5400 deltas (1830 diff lines; cp_pmic, PCIe shim, partial reset, RX pktproc) into omamobile's adapted cpif, WITH the s5400 variant actually selected in config/DT (a disabled-modem DT compile validates nothing); (2) stallion modem DT node from stock s5400 dtsi set; (3) runtime bring-up + validation on device | firmware protocol UNKNOWN; radioext codegen diff unexplained beyond display paths (radio semantics UNKNOWN); power sequencing on real unit; no existing omamobile s5400 reference |
 | Touch | adapt mainline ft3658 driver: ft3683u init, new report msg types, fw update flow | unit-selected report mode unknown |
 | Panel | port staea driver (1514-line downstream source) or confirm unit ships tg4c (mainline exists) | per-unit panel |
-| Charging | max77779 main-charger enabled (OTP defaults, tegu-parity minimal driver); HL7132 fast-charge leg + google_bms profile stack deferred (docs/CHARGING.md) | OTP-default behavior on stallion hardware unverified; no adaptive charging; hardware validation pending |
+| Charging | max77779 main-charger present, gated off pending protection verification (docs/CHARGING-VERIFY.md); HL7132 minimal control driver ported (patch 0004: stock init, static limits, telemetry, inhibit default), node disabled | OTP behavior on stallion hardware unverified; no PPS/cpm/thermal stack; activation stays gated |
 | Vendor HAL userspace | 51/57 binaries identical → reuse patterns from komodo/tegu packaging | the 6 differing binaries mostly ride hardware deltas above |
 | Wi-Fi/BT/GPS | reuse tegu path for bcm4383; GNSS blocked on modem | wpa_supplicant/gnssd binary diffs unexplained |
 

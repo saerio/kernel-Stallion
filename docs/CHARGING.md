@@ -20,7 +20,7 @@ They drive the generic google_bms sysfs interface
 (/sys/class/power_supply/battery/*, including the aacr/aact/aafv/bd/bpst
 adaptive-charging controls). The interface is chip-agnostic; all
 device-specific behavior lives in the kernel drivers and their DT profile
-data. Identical userspace says nothing about identical charging behavior —
+data. Identical userspace says nothing about identical charging behavior;
 behavior comes from the layers below.
 
 ## Stock kernel control path
@@ -67,23 +67,28 @@ BC79_TG4_2mOhm, 0x07fc), with different QR/RCOMP/TempCo/IChgTerm values.
 
 ## What the Nura port does
 
-- max77779 buck main-charger: ENABLED (charger@69, no status override).
-  Same deliberately minimal driver story as tegu: the chip runs under its
-  factory OTP defaults; the mainline max77779_charger driver only reports
-  status and exposes CHARGE_BEHAVIOUR (auto/inhibit). It consumes none of
-  the profile tables above, so nothing is copied from tegu — the OTP
-  defaults are the per-unit factory programming.
+- max77779 buck main-charger: node present, GATED OFF (status disabled)
+  pending the protection verification in docs/CHARGING-VERIFY.md. The
+  minimal mainline driver consumes no profile tables (nothing is copied
+  from tegu) and, key probe fact, never writes the mode register, so the
+  driver alone cannot energize charging; the OTP/bootloader mode decides.
 - Fuel gauge: read-only (max77779_battery), shunt 2000 µΩ matching stock.
 - TCPC sink limited to 5 V / 3 A, as on tegu.
-- HL7132 charge pump: NOT ported. No node in the port DT (the stock node's
-  bus hsi2c_10 and its irq via max77779_sgpio do not exist in the
-  omamobile tree). Full stock wiring recorded above.
+- HL7132 charge pump: minimal control driver ported (patch 0004) plus a
+  DT node on hsi2c10, status disabled. The driver runs the stock hardware
+  init sequence (soft reset, ID check, TS protection, protection-threshold
+  verification), programs static stock limits (vbat_reg 4.6 V, fsw 3),
+  exposes read-only VBAT/IIN telemetry, and gates the pump behind a
+  charge-behaviour control that defaults to inhibit. No PPS/PD, no
+  google_cpm routing, no thermal budgets, no IRQ fault response (the irq
+  is a max77779_sgpio line not in this tree). Full stock wiring recorded
+  above.
 - google_cpm / google_bms / PPS: not ported. Consequences vs stock: no
   HL7132 fast charging, no PPS negotiation, no adaptive charging
   (aacr/aafv), no battery-defend, no charge-pump thermal budgets. Charging
   happens at the main-charger's OTP-default limits.
 
-## HL7132 port sizing (deferred)
+## HL7132 port status and remaining stack
 
 The stock driver lives in kernel/google-modules/bms (AOSP):
 hl7132_charger.c (~5100 lines), hl7132_charger.h, hl7132_gbms_pps.c,
@@ -92,12 +97,22 @@ google_bms.h, gbms_power_supply.h, google_dc_pps.h, gvotable, logbuffer,
 and google_cpm. Mirrors: GrapheneOS-Archive/kernel_google-modules_bms
 (branch 16); LineageOS gs-6.1 google-modules carries a stallion-specific
 ".bms-stallion" variant (Gerrit changes 477986, 493795), the most
-stallion-accurate starting point when this leg is taken on. There is no
+stallion-accurate starting point for the rest of the stack. There is no
 mainline equivalent.
+
+First milestone landed as patch 0004 (see "What the Nura port does").
+Still missing for real fast charging: google_cpm routing, google_dc_pps /
+PPS negotiation, thermal budget voting (gvotable), battery-defend and the
+supervision state machine; an in-tree max77779_sgpio expander for the irq
+line; hardware validation.
 
 ## Verification status
 
-- DT compiles: exynos/google/zumapro-stallion.dtb builds clean.
+- Charging activation is gated at two levels: charger@69 and hl7132@5e
+  both ship status disabled, and the HL7132 driver defaults to inhibit
+  even when bound.
+- The HL7132 driver compiles (CONFIG_CHARGER_HL7132=m); DT compiles:
+  exynos/google/zumapro-stallion.dtb builds clean.
 - No hardware validation. Images remain NOT FOR FLASH.
 - OTP-default charging on stallion hardware is unverified; the expectation
   (buck charging within the factory-programmed envelope) follows the tegu

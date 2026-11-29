@@ -1,0 +1,509 @@
+diff --git a/drivers/power/supply/Kconfig b/drivers/power/supply/Kconfig
+index 1e63a06a7..87a55c9a6 100644
+--- a/drivers/power/supply/Kconfig
++++ b/drivers/power/supply/Kconfig
+@@ -1227,4 +1227,18 @@ config MACSMC_POWER
+ 
+ 	  Say Y or M here if you have an Apple Silicon based Mac.
+ 
++config CHARGER_HL7132
++	tristate "Halo Micro HL7132 switched-cap charge pump"
++	depends on I2C
++	select REGMAP_I2C
++	help
++	  Minimal control driver for the Halo Micro HL7132 switched-cap
++	  charge pump, stock's fast-charge leg on the Pixel 10a
++	  (stallion). Implements the stock hardware init sequence,
++	  static DT-programmed limits, read-only ADC telemetry, and a
++	  charge-behaviour control that defaults to inhibit. No PPS/PD
++	  negotiation or supervision state machine.
++
++	  Say M to build it as a module.
++
+ endif # POWER_SUPPLY
+diff --git a/drivers/power/supply/Makefile b/drivers/power/supply/Makefile
+index fd1fd91e4..200604fc8 100644
+--- a/drivers/power/supply/Makefile
++++ b/drivers/power/supply/Makefile
+@@ -137,3 +137,4 @@ obj-$(CONFIG_CHARGER_QCOM_SMB2)	+= qcom_smbx.o
+ obj-$(CONFIG_FUEL_GAUGE_MM8013)	+= mm8013.o
+ obj-$(CONFIG_MACSMC_POWER)	+= macsmc-power.o
+ obj-$(CONFIG_CHARGER_MAX77759)	+= max77759_charger.o
++obj-$(CONFIG_CHARGER_HL7132)			+= hl7132_charger.o
+diff --git a/drivers/power/supply/hl7132_charger.c b/drivers/power/supply/hl7132_charger.c
+new file mode 100644
+index 000000000..6d0ff34a3
+--- /dev/null
++++ b/drivers/power/supply/hl7132_charger.c
+@@ -0,0 +1,471 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * Halo Micro HL7132 switched-cap charge pump - minimal control driver
++ * for the Pixel 10a (stallion) Nura port.
++ *
++ * Stock uses this chip as the fast-charge leg ("dc-mains") behind
++ * google_cpm with PPS/PD negotiation and a supervision state machine
++ * (google-modules/bms hl7132_charger.c). None of that stack is ported
++ * here. This driver implements the hardware init sequence the stock
++ * driver performs (itself following the HW integration guide), the
++ * static limits from the stock stallion DT, read-only ADC telemetry,
++ * and a charge-behaviour control that defaults to INHIBIT: the pump
++ * stays off unless userspace explicitly writes "auto".
++ *
++ * Deliberate omissions vs stock: no PPS/PD negotiation, no google_cpm
++ * routing, no thermal budgets, no watchdog (WD stays disabled, the
++ * stock default after soft reset), no IRQ-driven fault response (the
++ * stock irq is a max77779_sgpio line not present in this tree), no
++ * adaptive charge tables. "auto" therefore enables an open-loop charge
++ * pump with static limits and hardware protections only.
++ *
++ * The DT node ships status = "disabled", so this driver does not bind
++ * in runnable releases; enabling it is a deliberate source-level
++ * experiment, and even then the pump remains inhibited until userspace
++ * opts in. Unverified on hardware: do not claim stock charge behavior.
++ */
++
++#include <linux/bits.h>
++#include <linux/delay.h>
++#include <linux/i2c.h>
++#include <linux/module.h>
++#include <linux/mutex.h>
++#include <linux/power_supply.h>
++#include <linux/property.h>
++#include <linux/regmap.h>
++
++#define HL7132_REG_DEVICE_ID	0x00
++#define  HL7132_DEV_ID		GENMASK(3, 0)
++#define  HL7132_DEVICE_ID	0x5
++#define HL7132_REG_INT		0x01
++#define HL7132_REG_INT_MSK	0x02
++#define  HL7132_TS_TEMP_M	BIT(5)
++#define HL7132_REG_INT_STS_A	0x03
++#define  HL7132_STATE_CHG_STS	GENMASK(7, 6)
++#define  HL7132_STATE_ACTIVE	3
++#define HL7132_REG_VBAT_REG	0x08
++#define HL7132_REG_IBAT_REG	0x0a
++#define  HL7132_IBAT_OCP_DIS	BIT(7)
++#define HL7132_REG_IIN_REG	0x0e
++#define  HL7132_IIN_REG_TH	GENMASK(6, 0)
++#define HL7132_REG_REG_CTRL_0	0x10
++#define  HL7132_IIN_OCP_TH	GENMASK(3, 2)
++#define  HL7132_IIN_OCP_TH_DFT	0b11
++#define HL7132_REG_REG_CTRL_1	0x11
++#define  HL7132_VBAT_OVP_TH	GENMASK(5, 4)
++#define  HL7132_VBAT_OVP_TH_DFT	0b01
++#define HL7132_REG_CTRL_0	0x12
++#define  HL7132_CHG_EN		BIT(7)
++#define  HL7132_FSW_SET		GENMASK(6, 3)
++#define  HL7132_IIN_UCP_TH	GENMASK(1, 0)
++#define  HL7132_IIN_UCP_TH_DFT	0b01
++#define HL7132_REG_CTRL_1	0x13
++#define  HL7132_TS_PROT_EN	BIT(4)
++#define HL7132_REG_CTRL_2	0x14
++#define  HL7132_SFT_RST		GENMASK(7, 4)
++#define  HL7132_SFT_RESET	0b1100
++#define  HL7132_CTRL_2_DFT	0x05 /* watchdog disabled */
++#define HL7132_REG_TRACK_OV_UV	0x16
++#define  HL7132_TRACK_OV	GENMASK(5, 3)
++#define  HL7132_TRACK_UV	GENMASK(2, 0)
++#define  HL7132_TRACK_OV_UV_DFT	0b100
++#define HL7132_REG_TS0_TH_0	0x17
++#define HL7132_REG_TS0_TH_1	0x18
++#define  HL7132_TS0_TH_0_DFT	0x55 /* stock HW-guide defaults */
++#define  HL7132_TS0_TH_1_DFT	0x01
++#define HL7132_REG_ADC_CTRL_0	0x1b
++#define  HL7132_ADC_EN		BIT(0)
++#define HL7132_REG_ADC_CTRL_1	0x1c
++#define  HL7132_VIN_ADC_DIS	BIT(7)
++#define  HL7132_IBAT_ADC_DIS	BIT(4)
++#define  HL7132_TS_ADC_DIS	BIT(3)
++#define  HL7132_TDIE_ADC_DIS	BIT(2)
++#define HL7132_REG_ADC_VIN_0	0x1d
++#define HL7132_REG_ADC_IIN_0	0x1f
++#define HL7132_REG_ADC_VBAT_0	0x21
++#define HL7132_REG_ADC_VOUT_0	0x27
++#define HL7132_REG_ADC_TDIE_0	0x29
++#define HL7132_MAX_REGISTER	0x2a
++
++#define HL7132_VBAT_REG_OFFSET_UV	4000000
++#define HL7132_VBAT_REG_STEP_UV		10000
++#define HL7132_IIN_MIN_UA		1000000
++#define HL7132_IIN_MAX_UA		3500000
++#define HL7132_IIN_STEP_UA		50000
++
++/* ADC LSB sizes from the stock register header */
++#define HL7132_VIN_STEP_UV	15000
++#define HL7132_IIN_STEP_UA	4700
++#define HL7132_VBAT_STEP_UV	5000
++#define HL7132_VOUT_STEP_UV	5000
++#define HL7132_TDIE_STEP_MC	25
++
++struct hl7132_charger {
++	struct device *dev;
++	struct regmap *map;
++	struct power_supply *psy;
++	struct mutex lock; /* serialises CHG_EN changes */
++	u32 vbat_reg_uv;
++	u32 iin_lim_ua; /* 0 = leave the post-reset default */
++	u32 fsw;
++};
++
++/* HW integration guide 4.1.1: soft reset; chip holds I2C for ~6ms. */
++static int hl7132_soft_reset(struct hl7132_charger *chg)
++{
++	unsigned int val;
++	int ret;
++
++	regmap_update_bits(chg->map, HL7132_REG_CTRL_2, HL7132_SFT_RST,
++			   HL7132_SFT_RESET << __ffs(HL7132_SFT_RST));
++	msleep(100);
++
++	ret = regmap_read(chg->map, HL7132_REG_CTRL_2, &val);
++	msleep(20);
++	ret = regmap_read(chg->map, HL7132_REG_CTRL_2, &val);
++	if (ret < 0)
++		return dev_err_probe(chg->dev, ret, "no I2C after soft reset\n");
++	if (val != HL7132_CTRL_2_DFT)
++		return dev_err_probe(chg->dev, -EIO,
++				     "soft reset failed, CTRL_2=%#x\n", val);
++	return 0;
++}
++
++/* HW integration guide 4.2.1 */
++static int hl7132_check_id(struct hl7132_charger *chg)
++{
++	unsigned int val;
++	int ret, i;
++
++	for (i = 0; i < 2; i++) {
++		ret = regmap_read(chg->map, HL7132_REG_DEVICE_ID, &val);
++		if (!ret && (val & HL7132_DEV_ID) == HL7132_DEVICE_ID)
++			return 0;
++	}
++	return dev_err_probe(chg->dev, ret ?: -ENODEV,
++			     "not an HL7132, DEVICE_ID=%#x\n", val);
++}
++
++static int hl7132_check_protection_defaults(struct hl7132_charger *chg)
++{
++	unsigned int rc0, rc1, trk, c0;
++	int ret;
++
++	ret = regmap_read(chg->map, HL7132_REG_REG_CTRL_0, &rc0);
++	if (ret < 0)
++		return ret;
++	ret = regmap_read(chg->map, HL7132_REG_REG_CTRL_1, &rc1);
++	if (ret < 0)
++		return ret;
++	ret = regmap_read(chg->map, HL7132_REG_TRACK_OV_UV, &trk);
++	if (ret < 0)
++		return ret;
++	ret = regmap_read(chg->map, HL7132_REG_CTRL_0, &c0);
++	if (ret < 0)
++		return ret;
++
++	if (((rc1 & HL7132_VBAT_OVP_TH) >> __ffs(HL7132_VBAT_OVP_TH)) !=
++	    HL7132_VBAT_OVP_TH_DFT ||
++	    ((rc0 & HL7132_IIN_OCP_TH) >> __ffs(HL7132_IIN_OCP_TH)) !=
++	    HL7132_IIN_OCP_TH_DFT ||
++	    ((c0 & HL7132_IIN_UCP_TH) >> __ffs(HL7132_IIN_UCP_TH)) !=
++	    HL7132_IIN_UCP_TH_DFT ||
++	    ((trk & HL7132_TRACK_OV) >> __ffs(HL7132_TRACK_OV)) !=
++	    HL7132_TRACK_OV_UV_DFT ||
++	    ((trk & HL7132_TRACK_UV) >> __ffs(HL7132_TRACK_UV)) !=
++	    HL7132_TRACK_OV_UV_DFT)
++		return dev_err_probe(chg->dev, -EINVAL,
++			"unexpected protection thresholds (%#x %#x %#x %#x)\n",
++			rc0, rc1, trk, c0);
++	return 0;
++}
++
++/* The init sequence the stock driver runs per the HW integration guide. */
++static int hl7132_hw_init(struct hl7132_charger *chg)
++{
++	int ret;
++
++	ret = hl7132_soft_reset(chg);
++	if (ret < 0)
++		return ret;
++	ret = hl7132_check_id(chg);
++	if (ret < 0)
++		return ret;
++
++	/* 4.2.2: TS protection on, stock threshold defaults */
++	ret = regmap_update_bits(chg->map, HL7132_REG_CTRL_1,
++				 HL7132_TS_PROT_EN, HL7132_TS_PROT_EN);
++	if (ret < 0)
++		return ret;
++	ret = regmap_write(chg->map, HL7132_REG_TS0_TH_0, HL7132_TS0_TH_0_DFT);
++	if (ret < 0)
++		return ret;
++	ret = regmap_write(chg->map, HL7132_REG_TS0_TH_1, HL7132_TS0_TH_1_DFT);
++	if (ret < 0)
++		return ret;
++
++	/* 4.2.3: IBAT OCP disabled, as stock */
++	ret = regmap_update_bits(chg->map, HL7132_REG_IBAT_REG,
++				 HL7132_IBAT_OCP_DIS, HL7132_IBAT_OCP_DIS);
++	if (ret < 0)
++		return ret;
++
++	/* 4.2.4: the default protection thresholds must be intact */
++	ret = hl7132_check_protection_defaults(chg);
++	if (ret < 0)
++		return ret;
++
++	/* 4.2.5: unmask the TS temperature interrupt, clear flags */
++	ret = regmap_update_bits(chg->map, HL7132_REG_INT_MSK,
++				 HL7132_TS_TEMP_M, 0);
++	if (ret < 0)
++		return ret;
++	ret = regmap_read(chg->map, HL7132_REG_INT, &ret);
++	if (ret < 0)
++		return ret;
++
++	/* 4.2.6: disable unused ADC channels (stock default), enable ADC */
++	ret = regmap_write(chg->map, HL7132_REG_ADC_CTRL_1,
++			   HL7132_VIN_ADC_DIS | HL7132_IBAT_ADC_DIS |
++			   HL7132_TS_ADC_DIS | HL7132_TDIE_ADC_DIS);
++	if (ret < 0)
++		return ret;
++	return regmap_update_bits(chg->map, HL7132_REG_ADC_CTRL_0,
++				  HL7132_ADC_EN, HL7132_ADC_EN);
++}
++
++static int hl7132_program_limits(struct hl7132_charger *chg)
++{
++	u32 code;
++	int ret;
++
++	if (chg->vbat_reg_uv < HL7132_VBAT_REG_OFFSET_UV ||
++	    chg->vbat_reg_uv > HL7132_VBAT_REG_OFFSET_UV +
++			       HL7132_VBAT_REG_STEP_UV * 0x3f)
++		return dev_err_probe(chg->dev, -EINVAL,
++				     "vbat_reg %u out of range\n",
++				     chg->vbat_reg_uv);
++	code = (chg->vbat_reg_uv - HL7132_VBAT_REG_OFFSET_UV) /
++		HL7132_VBAT_REG_STEP_UV;
++	ret = regmap_write(chg->map, HL7132_REG_VBAT_REG, code);
++	if (ret < 0)
++		return ret;
++
++	if (chg->iin_lim_ua) {
++		if (chg->iin_lim_ua < HL7132_IIN_MIN_UA ||
++		    chg->iin_lim_ua > HL7132_IIN_MAX_UA)
++			return dev_err_probe(chg->dev, -EINVAL,
++					     "iin limit %u out of range\n",
++					     chg->iin_lim_ua);
++		code = (chg->iin_lim_ua - HL7132_IIN_MIN_UA) /
++			HL7132_IIN_STEP_UA;
++		ret = regmap_update_bits(chg->map, HL7132_REG_IIN_REG,
++					 HL7132_IIN_REG_TH, code);
++		if (ret < 0)
++			return ret;
++	}
++
++	if (chg->fsw > HL7132_FSW_SET >> __ffs(HL7132_FSW_SET))
++		return dev_err_probe(chg->dev, -EINVAL, "bad fsw %u\n",
++				     chg->fsw);
++	return regmap_update_bits(chg->map, HL7132_REG_CTRL_0, HL7132_FSW_SET,
++				  chg->fsw << __ffs(HL7132_FSW_SET));
++}
++
++static int hl7132_read_adc(struct hl7132_charger *chg, unsigned int reg,
++			   u32 step, int *val)
++{
++	u8 raw[2];
++	int ret;
++
++	ret = regmap_bulk_read(chg->map, reg, raw, 2);
++	if (ret < 0)
++		return ret;
++	*val = ((raw[0] << 2) | (raw[1] & 0x3)) * step;
++	return 0;
++}
++
++static bool hl7132_active(struct hl7132_charger *chg)
++{
++	unsigned int sts;
++
++	if (regmap_read(chg->map, HL7132_REG_INT_STS_A, &sts) < 0)
++		return false;
++	return (sts & HL7132_STATE_CHG_STS) >> __ffs(HL7132_STATE_CHG_STS) ==
++		HL7132_STATE_ACTIVE;
++}
++
++static int hl7132_get_property(struct power_supply *psy,
++			       enum power_supply_property psp,
++			       union power_supply_propval *val)
++{
++	struct hl7132_charger *chg = power_supply_get_drvdata(psy);
++	int ret = 0;
++
++	switch (psp) {
++	case POWER_SUPPLY_PROP_STATUS:
++		val->intval = hl7132_active(chg) ? POWER_SUPPLY_STATUS_CHARGING :
++						   POWER_SUPPLY_STATUS_NOT_CHARGING;
++		break;
++	case POWER_SUPPLY_PROP_ONLINE:
++		val->intval = hl7132_active(chg);
++		break;
++	case POWER_SUPPLY_PROP_VOLTAGE_NOW:
++		ret = hl7132_read_adc(chg, HL7132_REG_ADC_VBAT_0,
++				      HL7132_VBAT_STEP_UV, &val->intval);
++		break;
++	case POWER_SUPPLY_PROP_CURRENT_NOW:
++		ret = hl7132_read_adc(chg, HL7132_REG_ADC_IIN_0,
++				      HL7132_IIN_STEP_UA, &val->intval);
++		break;
++	case POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR:
++		val->intval = hl7132_active(chg) ?
++			POWER_SUPPLY_CHARGE_BEHAVIOUR_AUTO :
++			POWER_SUPPLY_CHARGE_BEHAVIOUR_INHIBIT_CHARGE;
++		break;
++	default:
++		ret = -EINVAL;
++	}
++	return ret;
++}
++
++static int hl7132_set_property(struct power_supply *psy,
++			       enum power_supply_property psp,
++			       const union power_supply_propval *val)
++{
++	struct hl7132_charger *chg = power_supply_get_drvdata(psy);
++	unsigned int en;
++	int ret;
++
++	if (psp != POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR)
++		return -EINVAL;
++	if (val->intval != POWER_SUPPLY_CHARGE_BEHAVIOUR_AUTO &&
++	    val->intval != POWER_SUPPLY_CHARGE_BEHAVIOUR_INHIBIT_CHARGE)
++		return -EINVAL;
++
++	en = val->intval == POWER_SUPPLY_CHARGE_BEHAVIOUR_AUTO ?
++		HL7132_CHG_EN : 0;
++
++	mutex_lock(&chg->lock);
++	ret = regmap_update_bits(chg->map, HL7132_REG_CTRL_0,
++				 HL7132_CHG_EN, en);
++	mutex_unlock(&chg->lock);
++	return ret;
++}
++
++static int hl7132_property_is_writeable(struct power_supply *psy,
++					enum power_supply_property psp)
++{
++	return psp == POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR;
++}
++
++static const enum power_supply_property hl7132_props[] = {
++	POWER_SUPPLY_PROP_STATUS,
++	POWER_SUPPLY_PROP_ONLINE,
++	POWER_SUPPLY_PROP_VOLTAGE_NOW,
++	POWER_SUPPLY_PROP_CURRENT_NOW,
++	POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR,
++};
++
++static const struct power_supply_desc hl7132_psy_desc = {
++	.name = "dc-mains",
++	.type = POWER_SUPPLY_TYPE_MAINS,
++	.properties = hl7132_props,
++	.num_properties = ARRAY_SIZE(hl7132_props),
++	.get_property = hl7132_get_property,
++	.set_property = hl7132_set_property,
++	.property_is_writeable = hl7132_property_is_writeable,
++	.charge_behaviours = BIT(POWER_SUPPLY_CHARGE_BEHAVIOUR_AUTO) |
++			     BIT(POWER_SUPPLY_CHARGE_BEHAVIOUR_INHIBIT_CHARGE),
++};
++
++static const struct regmap_config hl7132_regmap_config = {
++	.reg_bits = 8,
++	.val_bits = 8,
++	.max_register = HL7132_MAX_REGISTER,
++};
++
++static int hl7132_probe(struct i2c_client *client)
++{
++	struct device *dev = &client->dev;
++	struct power_supply_config cfg = {};
++	struct hl7132_charger *chg;
++	int ret;
++
++	chg = devm_kzalloc(dev, sizeof(*chg), GFP_KERNEL);
++	if (!chg)
++		return -ENOMEM;
++
++	chg->dev = dev;
++	i2c_set_clientdata(client, chg);
++
++	ret = devm_mutex_init(dev, &chg->lock);
++	if (ret)
++		return ret;
++
++	chg->map = devm_regmap_init_i2c(client, &hl7132_regmap_config);
++	if (IS_ERR(chg->map))
++		return PTR_ERR(chg->map);
++
++	ret = hl7132_hw_init(chg);
++	if (ret < 0)
++		return ret;
++
++	chg->vbat_reg_uv = 4600000; /* stock stallion DT */
++	device_property_read_u32(dev, "hl7132,vbat_reg-voltage",
++				 &chg->vbat_reg_uv);
++	chg->fsw = 3; /* stock stallion DT */
++	device_property_read_u32(dev, "hl7132,switching-frequency", &chg->fsw);
++	device_property_read_u32(dev, "hl7132,input-current-limit",
++				 &chg->iin_lim_ua);
++
++	ret = hl7132_program_limits(chg);
++	if (ret < 0)
++		return ret;
++
++	/* The pump stays off; userspace must explicitly opt in. */
++	ret = regmap_update_bits(chg->map, HL7132_REG_CTRL_0,
++				 HL7132_CHG_EN, 0);
++	if (ret < 0)
++		return ret;
++
++	cfg.drv_data = chg;
++	cfg.fwnode = dev_fwnode(dev);
++	chg->psy = devm_power_supply_register(dev, &hl7132_psy_desc, &cfg);
++	if (IS_ERR(chg->psy))
++		return dev_err_probe(dev, PTR_ERR(chg->psy),
++				     "failed to register the power supply\n");
++
++	dev_info(dev,
++		 "HL7132 ready, pump inhibited (vbat_reg=%uuV, fsw=%u, iin_lim=%uuA)\n",
++		 chg->vbat_reg_uv, chg->fsw, chg->iin_lim_ua);
++	return 0;
++}
++
++static void hl7132_shutdown(struct i2c_client *client)
++{
++	struct hl7132_charger *chg = i2c_get_clientdata(client);
++
++	/* never leave the pump running across a reboot */
++	regmap_update_bits(chg->map, HL7132_REG_CTRL_0, HL7132_CHG_EN, 0);
++}
++
++static const struct of_device_id hl7132_of_match[] = {
++	{ .compatible = "hl,hl7132" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, hl7132_of_match);
++
++static struct i2c_driver hl7132_driver = {
++	.driver = {
++		.name = "hl7132-charger",
++		.of_match_table = hl7132_of_match,
++	},
++	.probe = hl7132_probe,
++	.shutdown = hl7132_shutdown,
++};
++module_i2c_driver(hl7132_driver);
++
++MODULE_DESCRIPTION("Halo Micro HL7132 charge pump minimal control driver");
++MODULE_AUTHOR("Q (Instinct) <qqx@mail.instinct.com>");
++MODULE_LICENSE("GPL");
