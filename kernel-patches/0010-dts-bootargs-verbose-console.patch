@@ -1,0 +1,13 @@
+diff --git a/arch/arm64/boot/dts/exynos/google/zumapro-stallion.dts b/arch/arm64/boot/dts/exynos/google/zumapro-stallion.dts
+index ed9c91276..6948044fe 100644
+--- a/arch/arm64/boot/dts/exynos/google/zumapro-stallion.dts
++++ b/arch/arm64/boot/dts/exynos/google/zumapro-stallion.dts
+@@ -35,7 +35,7 @@ chosen {
+ 		 * The firmware advertises PSCI SYSTEM_SUSPEND, but Linux has no
+ 		 * Tensor SoC sleep sequence for "deep": suspend to idle only.
+ 		 */
+-		bootargs = "console=tty0 clk_ignore_unused pd_ignore_unused rdinit=/init panic=10 mem_sleep_default=s2idle";
++		bootargs = "console=tty0 loglevel=8 ignore_loglevel keep_bootcon printk.devkmsg=on clk_ignore_unused pd_ignore_unused rdinit=/init panic=10 mem_sleep_default=s2idle";
+ 	};
+ 
+ 	/*
