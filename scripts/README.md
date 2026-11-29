@@ -30,6 +30,14 @@ With the flag it builds experimental images and marks `BUILDINFO` with
 `UNVERIFIED ... (NOT FOR FLASH)`. Do not flash images produced this
 way until the values are verified per docs/BOOT-LAYOUT.md.
 
+## build-initramfs.sh
+
+Builds the bring-up rescue initramfs `$STALLION_WORK/build/initramfs/initramfs.cpio.lz4`
+from a static aarch64 busybox (default path recorded in
+initramfs.BUILDINFO) and the repo's `device/stallion-rescue-init`.
+Bring-up rescue only, NOT the pmaports initramfs. Reproducible: fixed
+mtimes from `SOURCE_DATE_EPOCH`.
+
 ## verify-images.sh
 
 Offline verification of what mkimages.sh built. Runs `avbtool

@@ -1,0 +1,68 @@
+#!/bin/busybox sh
+# SPDX-License-Identifier: MIT
+# stallion first-boot rescue init (Milestone 1 bring-up; NOT the pmaports
+# initramfs). Keeps all UFS storage read-only, offers a USB NCM network
+# (172.16.42.1, telnet shell) and ACM serial console (1d6b:0104, the
+# komodo M1 values), and on setup failure trips a kernel panic so the
+# bootloader's slot retry count returns the phone to stock A (panic=10
+# is on the vendor cmdline). Never mounts or writes any partition.
+
+BB=/bin/busybox
+export PATH=/bin
+
+fail() {
+	echo "stallion-init: FATAL: $* (panicking for slot-A recovery)" > /dev/kmsg
+	$BB sync
+	echo c > /proc/sysrq-trigger
+	# sysrq disabled: panic the hard way
+	$BB sleep 2
+	echo 1 > /proc/sys/kernel/sysrq 2>/dev/null
+	echo c > /proc/sysrq-trigger
+	while :; do $BB sleep 60; done
+}
+
+$BB mount -t proc proc /proc || fail "mount /proc"
+$BB mount -t sysfs sysfs /sys || fail "mount /sys"
+$BB mount -t devtmpfs devtmpfs /dev || fail "mount /dev"
+$BB mount -t configfs configfs /sys/kernel/config 2>/dev/null
+
+echo "stallion-init: rescue init up (kernel $($BB uname -r))" > /dev/kmsg
+
+# Storage guard: every UFS disk and partition read-only, permanently
+# (empty write allowlist, as the komodo M1 ram-rescue). A watcher covers
+# disks that appear later.
+ro_all() {
+	for b in /sys/block/sd*; do
+		[ -e "$b" ] || continue
+		echo 1 > "$b/ro" 2>/dev/null
+		for p in "$b"/sd*; do
+			[ -e "$p" ] && echo 1 > "$p/ro" 2>/dev/null
+		done
+	done
+}
+ro_all
+( while :; do $BB sleep 5; ro_all; done ) &
+
+# USB rescue gadget: NCM network + ACM serial console. The UDC is
+# discovered from /sys/class/udc, never hardcoded (the stallion UDC
+# address is unverified).
+UDC=$($BB ls /sys/class/udc 2>/dev/null | $BB head -1)
+if [ -n "$UDC" ] && [ -d /sys/kernel/config/usb_gadget ]; then
+	G=/sys/kernel/config/usb_gadget/stallion
+	$BB mkdir -p "$G" "$G/configs/c.1" "$G/functions/ncm.usb0" "$G/functions/acm.GS0" \
+		&& echo 0x1d6b > "$G/idVendor" && echo 0x0104 > "$G/idProduct" \
+		&& $BB ln -s "$G/functions/ncm.usb0" "$G/configs/c.1/" \
+		&& $BB ln -s "$G/functions/acm.GS0" "$G/configs/c.1/" \
+		&& echo "$UDC" > "$G/UDC" \
+		&& echo "stallion-init: usb gadget up on $UDC (ncm+acm 1d6b:0104)" > /dev/kmsg \
+		|| echo "stallion-init: usb gadget setup failed" > /dev/kmsg
+	$BB ifconfig usb0 172.16.42.1 up 2>/dev/null \
+		&& $BB telnetd -l /bin/busybox\ sh -p 23 2>/dev/null \
+		&& echo "stallion-init: telnet shell on 172.16.42.1:23" > /dev/kmsg
+	$BB getty -L 115200 ttyGS0 /bin/busybox\ sh 2>/dev/null &
+else
+	echo "stallion-init: no UDC or configfs gadget support" > /dev/kmsg
+fi
+
+echo "stallion-init: rescue up; all storage read-only" > /dev/kmsg
+while :; do $BB sleep 3600; done
