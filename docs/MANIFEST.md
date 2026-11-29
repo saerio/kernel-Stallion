@@ -37,9 +37,43 @@ the per-phase Image identifiers (see the history table).
 - Reproducibility: same tree path + same out path + pinned metadata
   rebuilds byte-identically (relink stability verified). Cross-path
   builds differ only in path-induced BTF/DWARF ordering and the
-  downstream address immediates; the hermetic same-path run (committed
-  tree vs patch-applied tree) result is recorded in this file when
-  complete.
+  downstream address immediates.
+- Hermetic same-path reproduction (committed tree vs patch-series
+  tree, both built as `/root/herm-src` -> `/root/herm-out` with the
+  pinned metadata above):
+  - Run 1 (patches applied as uncommitted changes in
+    /root/repro/linux, a linked git worktree of the committed tree):
+    dtb byte-identical; Image DIFFERED in 2,653,932 bytes (~4.4%,
+    spread across data sections). Root cause is NOT a source
+    difference: the trees are file-identical (diff -qr clean). The
+    repro build lost the scm "+" kernelrelease marker
+    ("7.3.0-rc6-zumapro" vs "7.3.0-rc6-zumapro+") because git
+    worktree identity resolution failed for the linked worktree
+    through the stacked bind mount left over from an earlier failed
+    run, so scripts/setlocalversion returned an empty scm string.
+    A 1-char release-string shift cascades through rodata and the
+    compressed kallsyms tables, matching the observed diff
+    distribution. The exact mount trigger is not fully isolated
+    (a plain single bind of the same tree reproduces "+").
+  - Run 2 (/root/repro2: standalone clone of base ffd33b7dd with
+    0001-0003 applied via git apply and committed as 3c5aa77e6;
+    content diff vs the committed tree is empty; kernelrelease is
+    "7.3.0-rc6-zumapro+"):
+    dtb byte-identical; Image differed in exactly 22 bytes, fully
+    accounted for: the 20-byte GNU build-id (content-derived, must
+    differ once any byte differs) and two ASCII 1->2 digits = the
+    per-build counter in the two embedded version strings ("#1" vs
+    "#2"). Cause: scripts/build-version increments
+    $(objtree)/.version on each of two FORCE-rule expansions per
+    build and the assignment of the two numbers to the two embedded
+    strings is parallelism-dependent. KBUILD_BUILD_VERSION pins it;
+    no further rebuild was run solely to chase byte equality.
+  - Conclusion: the committed patch series plus the pinned config
+    reproduce the committed tree: source content identical
+    (diff -qr), .config byte-identical, dtb byte-identical, and
+    Image content identical except build-system counters/markers
+    with identified mechanisms and known pin levers.
+
 
 ## Initramfs (vendor_kernel_boot)
 
