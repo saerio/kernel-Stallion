@@ -57,10 +57,10 @@ index e9506c172..6878d6f96 100644
  obj-$(CONFIG_DRM_PANEL_EDP) += panel-edp.o
 diff --git a/drivers/gpu/drm/panel/panel-google-stallion.c b/drivers/gpu/drm/panel/panel-google-stallion.c
 new file mode 100644
-index 000000000..3ea8879bd
+index 000000000..abf22ff88
 --- /dev/null
 +++ b/drivers/gpu/drm/panel/panel-google-stallion.c
-@@ -0,0 +1,1249 @@
+@@ -0,0 +1,1261 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * Google stallion (Pixel 10a) DSI command-mode AMOLED panel multiplexer
@@ -1238,12 +1238,24 @@ index 000000000..3ea8879bd
 +	 * a live panel. Enabling a rail already on only adds a reference.
 +	 */
 +	ret = regulator_enable(ctx->vddi);
-+	if (!ret)
-+		ret = regulator_enable(ctx->vci);
-+	if (!ret)
-+		ret = regulator_enable(ctx->vddd);
 +	if (ret)
-+		return dev_err_probe(dev, ret, "take over panel rails\n");
++		goto err_rails;
++	ret = regulator_enable(ctx->vci);
++	if (ret)
++		goto err_vddi;
++	ret = regulator_enable(ctx->vddd);
++	if (ret)
++		goto err_vci;
++
++	goto rails_ok;
++
++err_vci:
++	regulator_disable(ctx->vci);
++err_vddi:
++	regulator_disable(ctx->vddi);
++err_rails:
++	return dev_err_probe(dev, ret, "take over panel rails\n");
++rails_ok:
 +
 +	/*
 +	 * The ID read and init-table send happen at the first enable, as

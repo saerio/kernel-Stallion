@@ -21,6 +21,7 @@ static void tracef(const char *fmt, ...)
 
 int mock_fail_write_at;
 int mock_refuse_reads;
+const char *mock_reg_fail;
 
 void trace_dsi_write(const u8 *buf, size_t len)
 {
@@ -241,6 +242,8 @@ static void run_port(const char *tag)
 int main(int argc, char **argv)
 {
 	const char *tag = argc > 1 ? argv[1] : "s1-normal";
+	if (!strncmp(tag, "s4-prepare-fail", 15))
+		return main_s4(tag, argc > 2 ? argv[2] : "vci");
 	if (argc > 2) mock_fail_write_at = atoi(argv[2]);
 	if (argc > 3) mock_refuse_reads = atoi(argv[3]);
 	system("mkdir -p out");
@@ -248,5 +251,40 @@ int main(int argc, char **argv)
 	mock_fail_write_at = argc > 2 ? atoi(argv[2]) : 0;
 	run_port(tag);
 	printf("wrote out/%s.{stock,port}.trace\n", tag);
+	return 0;
+}
+
+/* s4: port-only prepare-failure unwinding checks */
+int main_s4(const char *tag, const char *fail_rail)
+{
+	char path[128];
+	struct stallion_panel *ctx = pw_setup_staea();
+	snprintf(path, sizeof(path), "out/%s.port.trace", tag);
+	trace_open(path);
+	mock_reg_fail = fail_rail;
+	int ret = pw_prepare(ctx);
+	trace_close();
+	mock_reg_fail = NULL;
+	if (ret == 0) { printf("s4 FAIL: prepare succeeded with %s failing\n", fail_rail); return 1; }
+	/* re-open and verify the trace: enables and unwinds balanced */
+	FILE *f = fopen(path, "r");
+	char line[256]; int en[3] = {0}, dis[3] = {0};
+	const char *rails[3] = {"vddi", "vci", "vddd"};
+	while (fgets(line, sizeof(line), f))
+		for (int i = 0; i < 3; i++) {
+			char pat[32];
+			snprintf(pat, sizeof(pat), "PWR %s=1", rails[i]);
+			if (strstr(line, pat)) en[i]++;
+			snprintf(pat, sizeof(pat), "PWR %s=0", rails[i]);
+			if (strstr(line, pat)) dis[i]++;
+		}
+	fclose(f);
+	for (int i = 0; i < 3; i++)
+		if (en[i] != dis[i]) {
+			printf("s4 FAIL (%s fails): %s enable=%d disable=%d\n",
+			       fail_rail, rails[i], en[i], dis[i]);
+			return 1;
+		}
+	printf("s4 (%s fails): unwinding balanced, prepare returned %d\n", fail_rail, ret);
 	return 0;
 }

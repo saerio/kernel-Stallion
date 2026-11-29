@@ -1,0 +1,4 @@
+PWR vddi=1 dly=0
+PWR vci=1 dly=0
+PWR vci=0 dly=0
+PWR vddi=0 dly=0

@@ -44,3 +44,6 @@ run_diff() {
 run_diff s1-normal
 run_diff s2-fail-init 60
 run_diff s3-refuse-reads 0 1
+./harness s4-prepare-fail-vci vci || echo "s4-vci FAILED"
+./harness s4-prepare-fail-vddd vddd || echo "s4-vddd FAILED"
+./harness s4-prepare-fail-vddi vddi || echo "s4-vddi FAILED"

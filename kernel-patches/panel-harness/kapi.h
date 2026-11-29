@@ -81,7 +81,13 @@ struct gpio_desc *devm_gpiod_get_optional(struct device *dev, const char *id, in
 
 /* ---- regulator ---- */
 struct regulator { const char *name; int on; };
-static inline int regulator_enable(struct regulator *r) { r->on = 1; trace_rail(r->name, 1, 0); return 0; }
+extern const char *mock_reg_fail;    /* rail name whose enable fails, NULL = never */
+static inline int regulator_enable(struct regulator *r)
+{
+	if (mock_reg_fail && !strcmp(mock_reg_fail, r->name))
+		return -EIO;   /* rail never comes up: nothing traced */
+	r->on = 1; trace_rail(r->name, 1, 0); return 0;
+}
 static inline int regulator_disable(struct regulator *r) { r->on = 0; trace_rail(r->name, 0, 0); return 0; }
 static inline int regulator_set_voltage(struct regulator *r, u32 a, u32 b) { (void)r; (void)a; (void)b; return 0; }
 static inline int regulator_sync_voltage(struct regulator *r) { (void)r; return 0; }

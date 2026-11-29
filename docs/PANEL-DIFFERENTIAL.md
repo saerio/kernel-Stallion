@@ -82,7 +82,17 @@ Unresolved hardware assumptions (nothing measured on a unit):
 4. Mock trace equality (s1/s3) covers control flow only, not
    electrical behaviour.
 
-Build: build-tree commit 7a3d745ac, Image sha256
-45491c35db856a2a148e679efdd9889bc87f6ff036a4039ec63c6a334ac0c7c7,
+Error paths reviewed after the mainline-style check: prepare unwinds a
+partial enable (a failed VCI or VDDD enable releases the rails already
+taken); probe unwinds a partial bootloader-takeover the same way, and a
+late probe failure after a successful takeover deliberately keeps the
+references, because the bootloader left the panel running and holding
+the rails on is the safe state. Harness scenario s4-prepare-fail-{vddi,
+vci,vddd} injects each enable failure and asserts balanced
+enable/disable counts plus the error return (all three pass; s1/s3
+unchanged, s2 divergence unchanged).
+
+Build: build-tree commit 38a0bd30b, Image sha256
+7ebb3f78d5969aca0a8664f0e8b587fa78598b20d747986eb642a3ffabc62f8e,
 dtb carries ldo14m/bucka/disp-vddd and the panel supply refs
 (dtc-verified).
