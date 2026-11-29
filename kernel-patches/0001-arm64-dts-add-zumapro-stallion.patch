@@ -18,10 +18,10 @@ index 1a6b32284..f513acc96 100644
  DTC_FLAGS_zumapro-tegu += -@
 diff --git a/arch/arm64/boot/dts/exynos/google/zumapro-stallion.dts b/arch/arm64/boot/dts/exynos/google/zumapro-stallion.dts
 new file mode 100644
-index 000000000..dee7da9e1
+index 000000000..0084c454a
 --- /dev/null
 +++ b/arch/arm64/boot/dts/exynos/google/zumapro-stallion.dts
-@@ -0,0 +1,1106 @@
+@@ -0,0 +1,1108 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * Google Pixel 10a (stallion): first-light board file.
@@ -658,18 +658,20 @@ index 000000000..dee7da9e1
 +	};
 +
 +	/*
-+	 * STALLION-TODO: charging stays off until stallion's own charge
-+	 * profiles (stock: zuma-stallion-battery.dtsi, different cv/temp/CC
-+	 * tables and 5000 mAh) are reviewed and the HL7132 charge pump
-+	 * (stallion-only in the board diff, stock:
-+	 * zumapro-charge-pump-hl7132.dtsi) has a driver story. The fuel
-+	 * gauge above is read-only and safe to keep. The TCPC's sink is
++	 * Charging: max77779 buck main-charger enabled, same deliberately
++	 * minimal driver story as tegu. The chip runs under its factory
++	 * OTP defaults; the mainline driver only reports status and can
++	 * inhibit charging, and consumes no profile tables. Stock
++	 * additionally applies google_bms profiles (zuma-stallion-
++	 * battery.dtsi: 5000 mAh, cv/temp/CC tables) and fast-charges
++	 * through an HL7132 charge pump behind google_cpm/PPS; none of
++	 * that is ported here (docs/CHARGING.md has the full stock
++	 * wiring). The fuel gauge above is read-only. The TCPC's sink is
 +	 * limited to 5 V / 3 A as on tegu.
 +	 */
 +	charger: charger@69 {
 +		compatible = "maxim,max77779-charger";
 +		reg = <0x69>;
-+		status = "disabled";
 +	};
 +};
 +

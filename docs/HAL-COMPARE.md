@@ -80,10 +80,13 @@ own dlkm extraction) resolves it without inference:
 Final: **configured charge path per DT + early module load: stallion =
 HL7132 charge pump, tegu = RT9471 buck charger** (early load matching the
 DT supports the configured path; it does not prove primary-vs-aux hardware
-operation). The earlier "built-in driver" hypothesis is discarded. The
-port DT keeps the charger node DISABLED until stallion's own battery
-profiles and HL7132 path are grounded end-to-end. Never enable with copied
-tegu profiles. See docs/BOOT-LAYOUT.md for the full layout comparison.
+operation). The earlier "built-in driver" hypothesis is discarded. Stallion's
+battery profiles and HL7132 path are now grounded end-to-end: see
+docs/CHARGING.md. The port enables the max77779 main-charger leg with the
+same OTP-defaults minimal driver story as tegu (the mainline driver
+consumes no profile tables, so no tegu profiles are copied); the HL7132
+fast-charge leg and the google_cpm/google_bms stack are documented there
+and deferred. See docs/BOOT-LAYOUT.md for the full layout comparison.
 
 ## Layer 3 — modem: s5300 (tegu) vs s5400 (stallion)
 
@@ -168,7 +171,7 @@ strings identical).
 | Modem | (1) reconcile stock s5400 deltas (1830 diff lines; cp_pmic, PCIe shim, partial reset, RX pktproc) into omamobile's adapted cpif, WITH the s5400 variant actually selected in config/DT (a disabled-modem DT compile validates nothing); (2) stallion modem DT node from stock s5400 dtsi set; (3) runtime bring-up + validation on device | firmware protocol UNKNOWN; radioext codegen diff unexplained beyond display paths (radio semantics UNKNOWN); power sequencing on real unit; no existing omamobile s5400 reference |
 | Touch | adapt mainline ft3658 driver: ft3683u init, new report msg types, fw update flow | unit-selected report mode unknown |
 | Panel | port staea driver (1514-line downstream source) or confirm unit ships tg4c (mainline exists) | per-unit panel |
-| Charging | keep disabled; when grounded: stallion battery profiles + resolve DT-vs-dlkm conflict from retail dtb/device | which reading is correct (safety-relevant) |
+| Charging | max77779 main-charger enabled (OTP defaults, tegu-parity minimal driver); HL7132 fast-charge leg + google_bms profile stack deferred (docs/CHARGING.md) | OTP-default behavior on stallion hardware unverified; no adaptive charging; hardware validation pending |
 | Vendor HAL userspace | 51/57 binaries identical → reuse patterns from komodo/tegu packaging | the 6 differing binaries mostly ride hardware deltas above |
 | Wi-Fi/BT/GPS | reuse tegu path for bcm4383; GNSS blocked on modem | wpa_supplicant/gnssd binary diffs unexplained |
 

@@ -23,8 +23,10 @@ CT320 and the downstream driver tree. Nothing here is verified on hardware.
   this tree (panel-google-tg4c.c, as tegu). Display will not light up until
   the unit's panel is identified and, if it is staea or tg4b, a driver is
   ported.
-- Charger: HL7132 charge-pump node present, charging stays disabled for
-  first light (stock zuma-stallion-battery.dtsi profiles not ported).
+- Charger: max77779 buck main-charger enabled under factory OTP defaults
+  (tegu-parity minimal driver; no google_bms profile tables, no adaptive
+  charging). HL7132 charge-pump leg and google_cpm/PPS stack not ported;
+  full stock wiring documented in docs/CHARGING.md.
 - Modem (Exynos s5400): disabled, no cpif work per plan.
 - udfps regulator commented out (fingerprint not in scope).
 
