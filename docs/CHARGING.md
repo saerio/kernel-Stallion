@@ -117,3 +117,32 @@ line; hardware validation.
 - OTP-default charging on stallion hardware is unverified; the expectation
   (buck charging within the factory-programmed envelope) follows the tegu
   pattern. Do not claim stock charge-speed or thermal-behavior parity.
+
+## 2026-11-29: MAX77779 PMIC chain + HL7132 interrupt (kernel 735d8fa3e, patch 0005)
+
+Stock-derived port of the MAX77779 IF-PMIC support chain from
+google-modules/bms: core MFD + i2c glue, the nested interrupt
+controller, and the SGPIO expander. The HL7132's stock interrupt line
+is SGPIO pin 6; our DT wires it identically (hl7132,irq-gpio on the
+hl7132 node, pmic@66 on hsi2c6 with pmic_irq + sgpio children,
+if_pmic_irq pin gpa8-0). pmic@66 is status okay - infrastructure only,
+it exposes interrupt/GPIO lines and cannot energize charging. Both
+charger nodes remain disabled.
+
+Forward-port adaptations (documented in the kernel commit): post-6.3
+i2c probe signature, of_gpio API removed upstream -> fwnode gpiod
+lookup (gpiolib's foo-gpio fallback matches the stock property
+names), irq_domain_add_linear -> irq_domain_create_linear, void
+remove(), gpio_chip fwnode, int-returning .set. Deliberate omissions:
+the unused google_bms.h include and the stock pinctrl child (input-only
+use needs no pinmux control).
+
+hl7132_charger now reports interrupts the way stock does: dump of the
+INT..STATUS_C register block (stock hl7132_check_state path) plus a
+power_supply notification. Shutoff remains with the chip's hardware
+protections, same as stock.
+
+Correction: the earlier claim that .shutdown clearing CHG_EN means the
+pump "can never be left running across a reboot" was wrong - crash or
+hard reset paths never run .shutdown. The driver comment now says so;
+the hardware protections are the backstop on those paths.
