@@ -1,0 +1,24 @@
+# SPDX-License-Identifier: MIT
+# Reference: https://postmarketos.org/deviceinfo
+# IN PROGRESS: authored for the stallion port; not yet validated by a
+# pmbootstrap build. See AUDIT-donor-carryover.md for the android-v4
+# boot-image gap that currently blocks the pmbootstrap route.
+deviceinfo_format_version="0"
+deviceinfo_name="Google Pixel 10a"
+deviceinfo_manufacturer="Google"
+deviceinfo_codename="google-stallion"
+deviceinfo_model="Pixel 10a"
+deviceinfo_dtb="exynos/google/zumapro-stallion"
+deviceinfo_arch="aarch64"
+deviceinfo_chassis="handset"
+deviceinfo_keyboard="false"
+deviceinfo_external_storage="false"
+deviceinfo_screen_width="1080"
+deviceinfo_screen_height="2424"
+deviceinfo_getty="ttyGS0;115200"
+deviceinfo_mesa_driver="panthor"
+# android-v4 note: pmbootstrap master (checked 2026-11-29) has no
+# init_boot/vendor_boot/vendor_kernel_boot packing, so boot images are
+# assembled with the pinned omamobile toolchain for now (mkbootimg,
+# mkdtboimg.py, avbtool - AOSP Apache-2.0, sha256-locked). The pmbootstrap
+# variables below are deliberately omitted rather than guessed.

@@ -1,0 +1,32 @@
+# SPDX-License-Identifier: MIT
+# Maintainer: Q (Instinct) <qqx@mail.instinct.com>
+# Reference: https://postmarketos.org/apkbuild
+# IN PROGRESS: first cut for the stallion port; depends are the verified
+# minimum for boot/display/touch, grown as the carryover audit lands.
+pkgname=device-google-stallion
+pkgdesc="Google Pixel 10a"
+pkgver=0.1
+pkgrel=0
+url="https://github.com/saerio/kernel-Stallion"
+license="MIT"
+arch="aarch64"
+options="!check !archcheck"
+depends="
+	postmarketos-base
+	linux-google-stallion
+	mkbootimg-osm0sis
+"
+makedepends="devicepkg-dev"
+source="deviceinfo"
+
+build() {
+	devicepkg_build $startdir $pkgname
+}
+
+package() {
+	devicepkg_package $startdir $pkgname
+}
+
+sha512sums="
+SKIP
+"
