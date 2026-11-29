@@ -14,9 +14,9 @@ macro's bytes. Results:
 
 | variant | commands | with delays | rev-conditional | table sha256/16 |
 |---------|----------|-------------|-----------------|-----------------|
-| staea | 58 | 1 (120 ms, the sleep-out tail) | 2 | 015e4b568a3500f1 |
-| tg4b | 54 | 1 (60 ms) | 0 | c9d1c74f95f1b6d1 |
-| tg4c | 100 | 2 (180 ms total) | 64 | 54318befb44152d7 |
+| staea | 58 | 1 (120 ms, the sleep-out tail) | 2 | 90757d39e0bbd2b2 |
+| tg4b | 54 | 1 (60 ms) | 0 | 900512564a2cbb2a |
+| tg4c | 100 | 2 (180 ms total) | 64 | 7df7e92f96dace34 |
 
 Rev-conditional rows carry the stock PANEL_REV_LT/GE/RANGE masks
 (gs_panel/dcs_helper.h bit values). The revision comes from the
