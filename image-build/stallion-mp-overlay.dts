@@ -1,0 +1,21 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Empty Pixel 10a board overlay for ABL. The retail MP1.0 board selects
+ * board_id 0x61306, board_rev 0x10000 - VERIFIED against the stock
+ * factory dtbo (stallion-cp3a.261005.005, entry id=0x61306 rev=0x10000)
+ * and san's unit reporting "station MP1.0". Keep hardware description
+ * in the kernel board DTS.
+ */
+/dts-v1/;
+/plugin/;
+
+/ {
+	board_id = <0x61306>;
+	board_rev = <0x10000>;
+
+	fragment@0 {
+		target-path = "/";
+		__overlay__ {
+		};
+	};
+};
