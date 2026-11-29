@@ -20,9 +20,11 @@ the per-phase Image identifiers (see the history table).
 - Config: `pmaports/linux/testing/linux-google-zumapro/config-google-zumapro.aarch64`
   sha256 `6555a52b36f1340db1679e2bc099a67dfeccde1a7947b2f7104e0be3686c1fdc`;
   clean `olddefconfig` reproduces the build `.config` byte-identically.
-- Pinned build metadata: `SOURCE_DATE_EPOCH=1795915475` and
+- Pinned build metadata: `SOURCE_DATE_EPOCH=1795915475`,
   `KBUILD_BUILD_TIMESTAMP=2026-11-29T01:24:35Z` (commit time of
-  38a0bd30b), toolchain llvm-19 (`make O=... ARCH=arm64 LLVM=1`).
+  38a0bd30b) and `KBUILD_BUILD_VERSION=1` (pins the per-build counter;
+  recorded after hermetic run 2, no rebuild run for it), toolchain
+  llvm-19 (`make O=... ARCH=arm64 LLVM=1`).
 - Canonical artifacts:
   - `Image` sha256 `d2484c7443dd9a8dfef9176c7bb1140a889bf2c2ce13f1ffef7e2ff558348402`
   - `zumapro-stallion.dtb` sha256 `7568b8ca5ff65a398779cf77cf62aa41c21d322b535a790e9c13d3b125e915af`
@@ -66,8 +68,10 @@ the per-phase Image identifiers (see the history table).
     "#2"). Cause: scripts/build-version increments
     $(objtree)/.version on each of two FORCE-rule expansions per
     build and the assignment of the two numbers to the two embedded
-    strings is parallelism-dependent. KBUILD_BUILD_VERSION pins it;
-    no further rebuild was run solely to chase byte equality.
+    strings is parallelism-dependent. `KBUILD_BUILD_VERSION=1` pins it
+    and is now part of the pinned metadata above; per instruction no
+    rebuild was run solely to chase byte equality, so the 22-byte
+    delta stands as the recorded reproducibility limit.
   - Conclusion: the committed patch series plus the pinned config
     reproduce the committed tree: source content identical
     (diff -qr), .config byte-identical, dtb byte-identical, and
@@ -84,8 +88,11 @@ the per-phase Image identifiers (see the history table).
   `device/stallion-rescue-init` (all storage read-only, USB NCM+ACM
   1d6b:0104, panic-to-slot-A on setup failure).
 - `initramfs.cpio.lz4` sha256 `26f6588fb02644177619f9071954b9b0ff48f855ca87ff8fe252281850d1b499`.
-- The real pmaports initramfs (pmbootstrap) remains future work and
-  needs network/package access.
+- The real Nura/pmaports rootfs+initramfs (pmbootstrap) remains
+  future work: pmbootstrap setup and package downloads have not been
+  run in this environment. Network use for that is permitted; the
+  offline scope only excludes interacting with san's phone, which
+  this step does not need.
 
 ## Slot-B images (built from the canonical kernel + rescue initramfs)
 
